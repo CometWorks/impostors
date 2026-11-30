@@ -44,8 +44,9 @@ namespace Impostors
         // The client plugin draws the quads before tone mapping (see BillboardPriority), so
         // their light goes through the game's eye adaptation and tone curve like the real
         // asteroids' instead of reaching the screen as it is. Those quads take the Hdr terms,
-        // fitted the same way with the plugin on (IMP_PLUGIN=1 fitgrid, SE-1798): asteroids
-        // need about 1.6 times the sun, grids came out as close with their own terms.
+        // fitted the same way with the plugin on (IMP_PLUGIN=1 fitgrid, SE-1798): grids came
+        // out as close with their own terms. The asteroids' are fitted under a fixed exposure
+        // instead (see ReferenceSunIntensity).
         private struct LightTerms
         {
             public readonly float Diffuse;
@@ -62,8 +63,18 @@ namespace Impostors
 
         private static readonly LightTerms VoxelLight = new LightTerms(1.4f, 0.1f, 0.85f);
         private static readonly LightTerms GridLight = new LightTerms(2.6f, 0.35f, 2.1f);
-        private static readonly LightTerms HdrVoxelLight = new LightTerms(2.2f, 0.1f, 0.85f);
+        private static readonly LightTerms HdrVoxelLight = new LightTerms(2.6f, 0.1f, 0.85f);
         private static readonly LightTerms HdrGridLight = GridLight;
+
+        // Against space the eye adaptation exposes the sunlit sides nearly white, so a fit
+        // under it can't see their strength: the Hdr voxel terms above are fitted under a
+        // fixed exposure that keeps them gray (asteroid_calibration.py IMP_EXPOSURE=3,
+        // SE-2108), where Octahedron - Seed 2's environment (SunIntensity 150) wants them
+        // stronger and the game's own (50) weaker. The real asteroids take about 1.4 times
+        // the light for 3 times the SunIntensity, so the sun term follows its cube root,
+        // relative to Seed 2's.
+        private const float ReferenceSunIntensity = 150f;
+        private float sunScale = 1f;
 
         // Sides away from the sun and everything in a planet's shadow get only the ambient
         // light. The game lights voxels there with its environment map, the skybox scaled by
@@ -742,6 +753,12 @@ namespace Impostors
             {
                 FindPlanets();
                 ambient = Ambient();
+                sunScale = (float)
+                    Math.Pow(
+                        MyDefinitionManager.Static.EnvironmentDefinition.SunProperties.SunIntensity
+                            / ReferenceSunIntensity,
+                        1 / 3.0
+                    );
             }
 
             if (debug && tick % 60 == 0)
@@ -1149,6 +1166,8 @@ namespace Impostors
                     + Planets()
                     + " ambient="
                     + ambient.ToString("0.000")
+                    + " sunscale="
+                    + sunScale.ToString("0.000")
                     + " hdr="
                     + (Hdr ? 1 : 0)
                     + " cube="
@@ -2244,7 +2263,9 @@ namespace Impostors
                     ? VoxelLight
                     : GridLight;
             var diffuse =
-                (float.IsNaN(diffuseOverride) ? terms.Diffuse : diffuseOverride) * sunlight;
+                (float.IsNaN(diffuseOverride) ? terms.Diffuse : diffuseOverride)
+                * (Hdr && voxel ? sunScale : 1f)
+                * sunlight;
             var wrap = float.IsNaN(wrapOverride) ? terms.Wrap : wrapOverride;
             var ambientNow = ambient * terms.Ambient * ambientScale;
             var cube = ambientCubeOverridden ? ambientCubeOverride : ambientCube;

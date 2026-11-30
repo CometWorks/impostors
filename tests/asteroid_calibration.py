@@ -41,7 +41,8 @@ same luminance, in parts of that luminance.
 
 IMP_PLUGIN=1 runs the client with the client plugin, which draws the impostors before tone
 mapping and so lights them with the mod's Hdr terms. To fit those, sweep a grid of sun and
-ambient terms with IMP_SWEEP_GRID and fit them with "fitgrid" (SE-1798).
+ambient terms with IMP_SWEEP_GRID and fit them with "fitgrid" (SE-1798), under a fixed
+exposure (IMP_EXPOSURE, SE-2108).
 """
 
 from __future__ import annotations
@@ -65,6 +66,12 @@ from planet_shadow import CLIENT, SERVER, add, cross, dot, normalize  # noqa: E4
 
 TAG = os.environ.get("IMP_TAG", "")
 CUBE = os.environ.get("IMP_CUBE", "")
+# IMP_EXPOSURE=<luminance>: the eye adaptation off, every frame exposed for that constant
+# scene luminance (the client probe's exposure.txt). Under the adapted exposure the sunlit
+# sides come out nearly white against space, where a dimmer impostor still looks the same
+# (SE-2108); a fixed exposure that keeps them gray lets the fit see the sun's strength.
+EXPOSURE = os.environ.get("IMP_EXPOSURE", "")
+CLIENT.probe = CLIENT.probe or bool(EXPOSURE)
 SHOTS = ps.SHOTS
 RAW = SHOTS / f"asteroid-calibration{TAG}-raw.json"
 
@@ -342,6 +349,8 @@ def main() -> None:
         api = CLIENT.wait_api()
         if CUBE:
             (CLIENT.mod_storage / "ambient-cube").write_text(CUBE)
+        if EXPOSURE:
+            (CLIENT.appdata / "exposure.txt").write_text(EXPOSURE)
         rig.wait_world(api)
         rig.ensure_character(api)
         rig.focus_gameplay(api)

@@ -901,6 +901,19 @@ impostors like over anything else behind them. The quads stay `LDR` billboards f
 above, so the budget and the cut work as before. With the mod only, impostors still cover
 flames and transparent LCDs.
 
+Drawn there, the quads go through the game's eye adaptation and tone curve like the real
+asteroids. The tone mapping pass (`Postprocess/Tonemapping/Main.hlsl`) multiplies each pixel
+of the lit scene by the exposure `MyEyeAdaptation` keeps on the GPU, adds bloom and applies a
+Hable curve; nothing else in it depends on the pixel. So the plugin has no exposure to make up
+for, the quads only need the right light. The mod gives them their own terms
+(`HdrVoxelLight`), fitted under a fixed exposure (SE-2108). Against space the eye adaptation
+exposes sunlit rock nearly white, and an impostor with 15% less sun than its asteroid looks the
+same there. It shows once a sunlit planet behind them lowers the exposure, which is how the
+terms fitted under the adapted exposure (SE-1798) came out too dim under Octahedron - Seed 2's
+environment. Their sun term also follows the world's `SunIntensity`: the real asteroids came
+out about 1.4 times as bright under Seed 2's 150 as under the game's 50, so the term goes
+with its cube root, relative to 150.
+
 `tests/transparent.py` shoots a transparent LCD and two thruster flames in front of asteroid
 impostors both ways. A file named `Impostors.ontop` in the client's `Storage` folder makes the
 plugin leave the impostors in step 5, for comparison.

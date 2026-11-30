@@ -175,7 +175,9 @@ the whitelist, loading the mod in the game does.
   shadow, from its sunlit and its dark side at 3 and 8 km, real and as its impostor beside
   it. It compares their luminance and color in the middle of the asteroid.
   `IMP_EXTRA_MODS=3415912276:<folder>` loads Seed 2's environment mod as a world mod (the
-  rig's `IMP_EXTRA_MODS` stages any mod folder under its Workshop id). See its docstring.
+  rig's `IMP_EXTRA_MODS` stages any mod folder under its Workshop id). With the client plugin
+  (`IMP_PLUGIN=1`) the sunlit planet case is checked too, and `IMP_EXPOSURES=3,10` shoots
+  every view again under those fixed exposures (SE-2108). See its docstring.
   `tests/vx2_material.py` makes an asteroid of one voxel material for it (`IMP_ASTEROID`), to
   fit an ore's color (SE-1102).
 - `tests/asteroid_calibration.py` calibrates the impostor lighting against real asteroids
@@ -187,7 +189,9 @@ the whitelist, loading the mod in the game does.
   (`light D W A` in the mode file), and `fit <json...>` fits D, W and A to them; `table`
   prints the before/after table. `IMP_CUBE` lights the impostors with an ambient cube, as
   a pack with one would (SE-1743), and the table and summary give each region's RGB and the
-  tint error. See its docstring.
+  tint error. `IMP_EXPOSURE=3` turns the game's eye adaptation off for a fixed exposure,
+  through the client test probe: against space the adapted one shows sunlit rock nearly
+  white, which hides how strong the impostor's sun is (SE-2108). See its docstring.
 - `tools/ambient_cube.py` measures a skybox's ambient light for the asteroid pack, see
   [Asteroid pack](AsteroidPack.md#skybox-tint).
 - `tests/zone_mesh.py` checks the safe zone meshes offline, without a game running: the
