@@ -196,7 +196,13 @@ def wait_row(entity_id: int, predicate, timeout: float = 30) -> dict:
         time.sleep(1)
 
 
+# Seconds the game's eye adaptation gets to settle after the camera moved, before a shot;
+# none under a fixed exposure (IMP_EXPOSURE)
+SETTLE = float(os.environ.get("IMP_SETTLE", "0" if EXPOSURE else "15"))
+
+
 def shoot(api, name: str) -> Path:
+    time.sleep(SETTLE)
     path = SHOTS / f"{name}.png"
     path.write_bytes(api.screenshot_bytes(ignore_sprites=True))
     return path
