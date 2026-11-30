@@ -34,10 +34,13 @@ namespace ImpostorsClientProbe;
 //   Spectrometry mod does, and on its first 2 km, into voxelray-result.txt, then the file goes.
 // - voxelcenter.txt ("storage name") writes the world position of that loaded voxel map's rock,
 //   the middle of its voxels, into voxelcenter-result.txt, then the file goes.
+// - exposure.txt ("luminance") turns the eye adaptation off and exposes every frame for that
+//   constant scene luminance (the game's ConstantLuminance); without the file it goes back.
 public class Probe : IPlugin
 {
     private int tick;
     private float? original;
+    private (bool Adapt, float Luminance)? exposure;
 
     public void Init(object gameInstance)
     {
@@ -66,6 +69,7 @@ public class Probe : IPlugin
         VoxelCut();
         VoxelRay();
         VoxelCenter();
+        Exposure();
 
         var camera = MySector.MainCamera;
         if (camera == null)
@@ -89,6 +93,33 @@ public class Probe : IPlugin
         {
             camera.FieldOfView = original.Value;
             original = null;
+        }
+    }
+
+    // The gameplay screen sends the wrapper's settings to the renderer every frame
+    private void Exposure()
+    {
+        var file = Path.Combine(MyFileSystem.UserDataPath, "exposure.txt");
+        ref var settings = ref MyPostprocessSettingsWrapper.Settings;
+        if (
+            File.Exists(file)
+            && float.TryParse(
+                File.ReadAllText(file).Trim(),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var luminance
+            )
+        )
+        {
+            exposure ??= (settings.EnableEyeAdaptation, settings.Data.ConstantLuminance);
+            settings.EnableEyeAdaptation = false;
+            settings.Data.ConstantLuminance = luminance;
+        }
+        else if (exposure != null)
+        {
+            settings.EnableEyeAdaptation = exposure.Value.Adapt;
+            settings.Data.ConstantLuminance = exposure.Value.Luminance;
+            exposure = null;
         }
     }
 

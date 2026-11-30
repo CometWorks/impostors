@@ -7,7 +7,9 @@ The world is planet_shadow.py's: the game's Empty World with the EarthLike plane
 Home System world at PLANET and the sun along +X. Every case has a 512 m asteroid of the
 game's own VoxelMaps. The views keep the planet out of the frame, except day-planet, which
 has its sunlit side behind the asteroid: the game's eye adaptation then darkens the real
-asteroid, while the impostors, drawn after tone mapping, stay as they are.
+asteroid. The mod's impostors, drawn after tone mapping, stay as they are; with the client
+plugin (IMP_PLUGIN=1) they are drawn before it and darken with the real one (SE-2108).
+IMP_EXPOSURES=0.1,3 shoots each view again under those fixed exposures.
 
 It prints, per case, view and distance, the light of the real asteroid and its impostor:
 the mean luminance and color of the pixels inside 0.15 of its radius on screen, which the
@@ -48,8 +50,8 @@ RAW = SHOTS / f"asteroid-lighting{TAG}-raw.json"
 # Impostor over real, of the luminance
 MARGIN = 0.2
 # Shown, not checked: with the sunlit planet behind it the game's eye adaptation darkens the
-# real asteroid, which impostors drawn after tone mapping can't follow, and seen from behind
-# it sits next to the sun's glare. In the band and far behind the planet the game doesn't
+# real asteroid, which impostors drawn after tone mapping can't follow (without the client
+# plugin), and seen from behind it sits next to the sun's glare. In the band and far behind the planet the game doesn't
 # shade the real asteroid at all, while the impostor follows the planet's shadow (SE-713).
 KNOWN = {
     ("day-planet", "front"): "eye adaptation",
@@ -57,6 +59,8 @@ KNOWN = {
     ("band-66", "front"): "real one not shaded",
     ("far-night", "front"): "real one not shaded",
 }
+if ps.CLIENT.plugin:
+    del KNOWN[("day-planet", "front")]
 
 CASES = [
     ("day", (0.0, 300000.0, 0.0)),
@@ -72,6 +76,12 @@ DISTANCES = [float(d) for d in os.environ.get("IMP_DISTANCES", "3000,8000").spli
 # From the sun's side, and from the side away from it, where only ambient light reaches
 VIEWS = {"front": (1.0, 0.3, 0.3), "back": (-1.0, 0.3, 0.3)}
 KINDS = ["real", "impostor"]
+# IMP_EXPOSURES=0.1,0.3 shoots each view again with the eye adaptation off, exposed for those
+# constant scene luminances (the client probe's exposure.txt), after the adapted shots
+EXPOSURES = [None] + [
+    float(e) for e in os.environ.get("IMP_EXPOSURES", "").split(",") if e
+]
+CLIENT.probe = CLIENT.probe or len(EXPOSURES) > 1
 
 ASTEROIDS = [
     world.Asteroid(
@@ -107,6 +117,16 @@ def prepare_world() -> None:
         ),
         encoding="utf-8",
     )
+
+
+def set_exposure(luminance: float | None) -> None:
+    file = CLIENT.appdata / "exposure.txt"
+    if luminance is None:
+        file.unlink(missing_ok=True)
+    else:
+        file.write_text(f"{luminance}")
+    # The probe reads it twice a second, the renderer takes it the next frame
+    time.sleep(2)
 
 
 def look(api, asteroid, view, distance: float, far: bool) -> dict:
@@ -195,35 +215,43 @@ def main() -> None:
                     first = False
                     # Voxel LODs and eye adaptation settle
                     time.sleep(5)
-                    shots, rows = {}, {"real": row}
                     # The impostor beside the real one: hidden, the real asteroid still
                     # draws some of its cells, in front of the impostor's
                     character = api.get_character()
                     right = normalize(ps.cross(character["forward"], character["up"]))
                     side = " ".join(f"{v * 1.5 * SIZE:.1f}" for v in right)
-                    for kind, mode in (("real", "real"), ("impostor", f"shift {side}")):
-                        ps.write_mode(mode)
-                        time.sleep(3)
-                        path = (
-                            SHOTS
-                            / f"asteroid-lighting{TAG}-{name}-{view}-{int(distance)}-{kind}.png"
-                        )
-                        path.write_bytes(api.screenshot_bytes(ignore_sprites=True))
-                        shots[kind] = str(path)
-                        rows[kind] = CLIENT.stats()[1].get(asteroid.entity_id, row)
-                    result = {
-                        "case": name,
-                        "view": view,
-                        "distance": distance,
-                        "sunlight": float(rows["impostor"].get("sunlight", "nan")),
-                        "ambient": CLIENT.stats()[0].get("ambient", ""),
-                        "rows": rows,
-                        "shots": shots,
-                    }
-                    results.append(result)
-                    RAW.write_text(json.dumps(results, indent=1))
-                    measure(result)
-                    print_row(result)
+                    for exposure in EXPOSURES:
+                        set_exposure(exposure)
+                        shots, rows = {}, {"real": row}
+                        suffix = f"-x{exposure}" if exposure else ""
+                        for kind, mode in (
+                            ("real", "real"),
+                            ("impostor", f"shift {side}"),
+                        ):
+                            ps.write_mode(mode)
+                            time.sleep(3)
+                            path = (
+                                SHOTS
+                                / f"asteroid-lighting{TAG}-{name}-{view}-{int(distance)}{suffix}-{kind}.png"
+                            )
+                            path.write_bytes(api.screenshot_bytes(ignore_sprites=True))
+                            shots[kind] = str(path)
+                            rows[kind] = CLIENT.stats()[1].get(asteroid.entity_id, row)
+                        result = {
+                            "case": name,
+                            "view": view,
+                            "distance": distance,
+                            "exposure": exposure,
+                            "sunlight": float(rows["impostor"].get("sunlight", "nan")),
+                            "ambient": CLIENT.stats()[0].get("ambient", ""),
+                            "rows": rows,
+                            "shots": shots,
+                        }
+                        results.append(result)
+                        RAW.write_text(json.dumps(results, indent=1))
+                        measure(result)
+                        print_row(result)
+                    set_exposure(None)
         ps.write_mode("real")
     finally:
         if os.environ.get("IMP_KEEP") != "1":
@@ -234,8 +262,12 @@ def main() -> None:
 
 
 def measure(result: dict) -> None:
+    # Both from the impostor's shot, which has the real asteroid in it too: the shots are
+    # seconds apart, and with the eye adaptation on the exposure may move between them
+    # (SE-2108)
+    shot = Path(result["shots"]["impostor"])
     for kind in KINDS:
-        result[kind] = light(Path(result["shots"][kind]), result["rows"][kind])
+        result[kind] = light(shot, result["rows"][kind])
     result["ratio"] = round(
         result["impostor"]["luma"] / max(0.5, result["real"]["luma"]), 3
     )
@@ -243,7 +275,8 @@ def measure(result: dict) -> None:
 
 def print_row(r: dict) -> None:
     print(
-        f"{r['case']:10} {r['view']:5} {r['distance']:6.0f} m sun {r['sunlight']:.2f} "
+        f"{r['case']:10} {r['view']:5} {r['distance']:6.0f} m "
+        f"{'x' + str(r['exposure']) if r.get('exposure') else 'adapted':7} sun {r['sunlight']:.2f} "
         f"ambient {r.get('ambient', '')}  "
         f"real {r['real']['luma']:6.1f} {r['real']['rgb']}  "
         f"impostor {r['impostor']['luma']:6.1f} {r['impostor']['rgb']}  "
@@ -265,6 +298,8 @@ def analyze() -> None:
         )
         name = f"{r['case']} {r['view']} {r['distance']:.0f} m"
         known = KNOWN.get((r["case"], r["view"]))
+        if r.get("exposure"):
+            known = f"constant exposure {r['exposure']}"
         if known:
             print(f"INFO {name}: impostor/real {r['ratio']:.2f} ({known})")
         else:
