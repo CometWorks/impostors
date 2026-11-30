@@ -320,6 +320,9 @@ def main() -> None:
         api = CLIENT.wait_api()
         if EXPOSURE:
             (CLIENT.appdata / "exposure.txt").write_text(EXPOSURE)
+        else:
+            # The game's own eye adaptation, whatever an earlier run left
+            (CLIENT.appdata / "exposure.txt").unlink(missing_ok=True)
         # A run without it removes the last run's file: the client's storage stays
         for folder in (CLIENT.mod_storage, CLIENT.loaded_mod_storage):
             (folder / "detail").unlink(missing_ok=True)
