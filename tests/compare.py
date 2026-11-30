@@ -104,7 +104,20 @@ ROWS = (
 SERVER = rig.Server()
 # Medium: on the high preset the headless client (integrated GPU) draws asteroids without
 # sunlight. Low and minimal may break other rendering.
-CLIENT = rig.Client(1, "Alpha", quality="medium", probe=bool(ZOOMS))
+# IMP_EXPOSURE=<luminance>: the eye adaptation off, every frame exposed for that constant
+# scene luminance (the client probe's exposure.txt), as in asteroid_calibration.py
+EXPOSURE = os.environ.get("IMP_EXPOSURE", "")
+# Study: IMP_DETAIL=<tile meters> draws the asteroid with the surface detail texture
+DETAIL = os.environ.get("IMP_DETAIL", "")
+# IMP_QUALITY: the graphics preset, medium by default. IMP_PLUGIN=1: the client runs the
+# client plugin, which draws the impostors before tone mapping
+CLIENT = rig.Client(
+    1,
+    "Alpha",
+    quality=os.environ.get("IMP_QUALITY", "medium"),
+    probe=bool(ZOOMS) or bool(EXPOSURE),
+    plugin=os.environ.get("IMP_PLUGIN") == "1",
+)
 SHOTS = rig.TEST_ROOT / f"{rig.TASK}-shots"
 
 GRID_POSITION = (2000.0, 0.0, 0.0)
@@ -276,6 +289,12 @@ def main() -> None:
             # IMP_OCCLUSION=1 compares asteroids with ambient occlusion baked in
             AsteroidOcclusion=os.environ.get("IMP_OCCLUSION") == "1",
             SafeZoneLowerLevel=os.environ.get("IMP_ZONE_LOWER") == "1",
+            # IMP_MAX_QUADS: a small quad budget forces coarser levels at every distance
+            **(
+                {"MaxQuadsPerFrame": int(os.environ["IMP_MAX_QUADS"])}
+                if os.environ.get("IMP_MAX_QUADS")
+                else {}
+            ),
         )
     )
     SHOTS.mkdir(parents=True, exist_ok=True)
@@ -299,6 +318,19 @@ def main() -> None:
         SERVER.start()
         CLIENT.launch(SERVER.port)
         api = CLIENT.wait_api()
+        if EXPOSURE:
+            (CLIENT.appdata / "exposure.txt").write_text(EXPOSURE)
+        # A run without it removes the last run's file: the client's storage stays
+        for folder in (CLIENT.mod_storage, CLIENT.loaded_mod_storage):
+            (folder / "detail").unlink(missing_ok=True)
+        (CLIENT.plugin_storage / "Impostors.detail").unlink(missing_ok=True)
+        if DETAIL:
+            # Whichever copy of the renderer draws: the world's mod, the one the plugin
+            # loads, or the plugin's own (its files prefixed in the global storage)
+            for folder in (CLIENT.mod_storage, CLIENT.loaded_mod_storage):
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "detail").write_text(DETAIL)
+            (CLIENT.plugin_storage / "Impostors.detail").write_text(DETAIL)
         rig.wait_world(api)
         rig.ensure_character(api)
         rig.focus_gameplay(api)

@@ -10,6 +10,7 @@ using Sandbox.ModAPI;
 using Shared.Logging;
 using VRage.FileSystem;
 using VRage.Utils;
+using VRageMath;
 using VRageRender;
 
 namespace ClientPlugin;
@@ -41,6 +42,9 @@ public static class BillboardPriority
 
     private static readonly MyStringId Material = MyStringId.GetOrCompute(
         ImpostorRenderer.MaterialName
+    );
+    private static readonly MyStringId Detail = MyStringId.GetOrCompute(
+        ImpostorRenderer.DetailMaterialName
     );
     private static readonly MyStringId Square = MyStringId.GetOrCompute("Square");
 
@@ -209,6 +213,43 @@ public static class BillboardPriority
                 }
             );
         }
+        if (!MyTransparentMaterials.ContainsMaterial(Detail) && LocalMod.Folder != null)
+        {
+            var texture = Path.Combine(LocalMod.Folder, "Textures", "ImpostorDetail.dds");
+            MyTransparentMaterials.AddMaterial(
+                new MyTransparentMaterial(
+                    Detail,
+                    m.TextureType,
+                    texture,
+                    m.GlossTexture,
+                    m.SoftParticleDistanceScale,
+                    m.CanBeAffectedByOtherLights,
+                    m.AlphaMistingEnable,
+                    m.Color,
+                    m.ColorAdd,
+                    m.ShadowMultiplier,
+                    m.LightMultiplier,
+                    m.IsFlareOccluder,
+                    m.TriangleFaceCulling,
+                    false,
+                    m.AlphaMistingStart,
+                    m.AlphaMistingEnd,
+                    m.AlphaSaturation,
+                    m.Reflectivity,
+                    m.AlphaCutout,
+                    m.TargetSize,
+                    m.Fresnel,
+                    m.ReflectionShadow,
+                    m.Gloss,
+                    m.GlossTextureAdd,
+                    m.SpecularColorFactor
+                )
+                {
+                    UVOffset = Vector2.Zero,
+                    UVSize = Vector2.One,
+                }
+            );
+        }
         materialAdded = true;
     }
 
@@ -265,7 +306,7 @@ public static class BillboardPriority
         var impostors = 0;
         for (var i = ldrStart; i < ldrEnd; i++)
         {
-            if (buffer[i].Material == Material)
+            if (buffer[i].Material == Material || buffer[i].Material == Detail)
                 impostors++;
         }
 
@@ -279,7 +320,11 @@ public static class BillboardPriority
             for (var read = ldrStart; read < total; read++)
             {
                 var billboard = buffer[read];
-                if (read < ldrEnd && skipped < drop && billboard.Material == Material)
+                if (
+                    read < ldrEnd
+                    && skipped < drop
+                    && (billboard.Material == Material || billboard.Material == Detail)
+                )
                 {
                     skipped++;
                     continue;

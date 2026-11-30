@@ -274,6 +274,33 @@ namespace Impostors
         // spent in Sunlight and its calls since the last stats
         private bool unshaded;
 
+        // Surface detail (study): asteroid quads map the ImpostorDetail texture by their
+        // position on the asteroid, one tile per detailTile meters, offset per asteroid by a
+        // hash of its id. The game samples billboards clamped, so a quad crossing a tile's
+        // edge is cut there.
+        public const string DetailMaterialName = "ImpostorDetail";
+        private static readonly MyStringId DetailMaterial = MyStringId.GetOrCompute(
+            DetailMaterialName
+        );
+
+        // The texture's mean: the quads' color is divided by it
+        private const float DetailMean = 0.75f;
+
+        // Meters per tile by default, the storage file "detail" overrides it, 0 turns it off
+        private const float DetailTile = 128f;
+        private float detailTile = DetailTile;
+
+        // Own billboards, they carry a UV size per quad; three frames of them, the render
+        // thread may still read the last ones
+        private readonly List<MyBillboard>[] detailPool =
+        {
+            new List<MyBillboard>(),
+            new List<MyBillboard>(),
+            new List<MyBillboard>(),
+        };
+        private int detailFrame;
+        private int detailUsed;
+
         // Debug: lighting terms instead of the fitted ones, for calibration rigs (SE-1685):
         // the sun's term and how far it wraps past the terminator (NaN keeps the fitted
         // ones), and a scale on the fitted ambient light.
@@ -1008,6 +1035,12 @@ namespace Impostors
                     ambientScale = float.Parse(terms[2]);
                 }
                 mode = mode.Substring(0, light).Trim();
+            }
+            detailTile = DetailTile;
+            if (StorageExists("detail"))
+            {
+                using (var file = ReadStorage("detail"))
+                    float.TryParse(file.ReadToEnd().Trim(), out detailTile);
             }
             ambientCubeOverridden = StorageExists("ambient-cube");
             ambientCubeOverride = null;
@@ -1860,6 +1893,8 @@ namespace Impostors
             parts.Sort((a, b) => b.Distance.CompareTo(a.Distance));
 
             drawnQuads = 0;
+            detailFrame = (detailFrame + 1) % detailPool.Length;
+            detailUsed = 0;
             try
             {
                 foreach (var part in parts)
@@ -2309,6 +2344,12 @@ namespace Impostors
                     lit = Vector3.Lerp(lit, tint, ZoneTint);
                 var color = new Vector4(lit, 1f);
                 var half = shape.HalfSizes[i];
+                if (detailTile > 0 && voxel)
+                {
+                    DrawDetail(state.Id, shape.Centers[i], face, half, color, position, rotation);
+                    drawnQuads++;
+                    continue;
+                }
                 MyTransparentGeometry.AddBillboardOriented(
                     Material,
                     color,
@@ -2321,6 +2362,136 @@ namespace Impostors
                     MyBillboard.BlendTypeEnum.LDR
                 );
                 drawnQuads++;
+            }
+        }
+
+        // A quad as pieces of the detail texture's tiles, see detailTile
+        private void DrawDetail(
+            long id,
+            Vector3 center,
+            byte face,
+            Vector2 half,
+            Vector4 color,
+            Vector3D position,
+            Matrix rotation
+        )
+        {
+            int n,
+                u,
+                v;
+            Shape.Axes(face, out n, out u, out v);
+            var tile = detailTile;
+            // Offset per asteroid and axis, in tiles: a hash of the id
+            var oa = Hash01(id, u) * tile;
+            var ob = Hash01(id, v) * tile;
+            var a0 = center.GetDim(u) + oa - half.X;
+            var a1 = center.GetDim(u) + oa + half.X;
+            var b0 = center.GetDim(v) + ob - half.Y;
+            var b1 = center.GetDim(v) + ob + half.Y;
+            var axisU = ClientShape.Axis[u];
+            var axisV = ClientShape.Axis[v];
+            var plane = center - axisU * center.GetDim(u) - axisV * center.GetDim(v);
+            // The texture is linear (a UNORM DDS): the mean comes off the linear color
+            var linear = color.ToLinearRGB() / DetailMean;
+            linear.W = 1;
+            var camera = MyAPIGateway.Session.Camera.Position;
+            var pool = detailPool[detailFrame];
+            for (var ta = (float)Math.Floor(a0 / tile); ta * tile < a1; ta++)
+            {
+                var pa0 = Math.Max(a0, ta * tile);
+                var pa1 = Math.Min(a1, (ta + 1) * tile);
+                for (var tb = (float)Math.Floor(b0 / tile); tb * tile < b1; tb++)
+                {
+                    var pb0 = Math.Max(b0, tb * tile);
+                    var pb1 = Math.Min(b1, (tb + 1) * tile);
+                    MyBillboard b;
+                    if (detailUsed < pool.Count)
+                        b = pool[detailUsed];
+                    else
+                    {
+                        b = new MyBillboard();
+                        pool.Add(b);
+                    }
+                    detailUsed++;
+                    // Corners as GetBillboardQuadOriented's with left U and up V: the UVs go
+                    // against U and V
+                    b.Position0 = Corner(
+                        position,
+                        rotation,
+                        plane,
+                        axisU,
+                        axisV,
+                        pa1 - oa,
+                        pb1 - ob
+                    );
+                    b.Position1 = Corner(
+                        position,
+                        rotation,
+                        plane,
+                        axisU,
+                        axisV,
+                        pa0 - oa,
+                        pb1 - ob
+                    );
+                    b.Position2 = Corner(
+                        position,
+                        rotation,
+                        plane,
+                        axisU,
+                        axisV,
+                        pa0 - oa,
+                        pb0 - ob
+                    );
+                    b.Position3 = Corner(
+                        position,
+                        rotation,
+                        plane,
+                        axisU,
+                        axisV,
+                        pa1 - oa,
+                        pb0 - ob
+                    );
+                    b.UVOffset = new Vector2(ta + 1 - pa1 / tile, tb + 1 - pb1 / tile);
+                    b.UVSize = new Vector2((pa1 - pa0) / tile, (pb1 - pb0) / tile);
+                    b.Material = DetailMaterial;
+                    b.BlendType = MyBillboard.BlendTypeEnum.LDR;
+                    b.LocalType = MyBillboard.LocalTypeEnum.Custom;
+                    b.Color = linear;
+                    b.ColorIntensity = 1;
+                    b.Reflectivity = 0;
+                    b.CustomViewProjection = -1;
+                    b.ParentID = uint.MaxValue;
+                    b.SoftParticleDistanceScale = 1;
+                    b.AlphaCutout = 0;
+                    var mid = (b.Position0 + b.Position2) * 0.5;
+                    b.DistanceSquared = (float)Vector3D.DistanceSquared(camera, mid);
+                    MyTransparentGeometry.AddBillboard(b, false);
+                }
+            }
+        }
+
+        private static Vector3D Corner(
+            Vector3D position,
+            Matrix rotation,
+            Vector3 plane,
+            Vector3 axisU,
+            Vector3 axisV,
+            float a,
+            float b
+        )
+        {
+            return position + Vector3.TransformNormal(plane + axisU * a + axisV * b, rotation);
+        }
+
+        private static float Hash01(long id, int axis)
+        {
+            unchecked
+            {
+                var h = (ulong)id * 0x9E3779B97F4A7C15UL + (ulong)(axis + 1) * 0xBF58476D1CE4E5B9UL;
+                h ^= h >> 31;
+                h *= 0x94D049BB133111EBUL;
+                h ^= h >> 29;
+                return (h >> 40) / (float)(1UL << 24);
             }
         }
     }
