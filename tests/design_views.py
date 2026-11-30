@@ -1,4 +1,4 @@
-"""Views of the Octahedron design world from where the SE-2108 screenshots were taken: at the
+"""Views of the Octahedron design world from about where the SE-2108 screenshots were taken: at the
 ring's outer edge, 140 km from the EarthLike planet's center, with the Sun roughly behind the
 player. Four views, each shot after the eye adaptation settled:
 
@@ -54,9 +54,11 @@ MOD_FOLDERS = {
     )
 }
 WORLD_NAME = "Octahedron Design"
-# Where the player stood, and the EarthLike planet's center
-EYE = np.array([-112105.6, -132.6, 83704.1])
+# The EarthLike planet's center, and where the player was: the save's character stands on
+# Gamma Station's design platform, the views are 1.5 km farther out, clear of its grids
 PLANET = np.zeros(3)
+CHARACTER = np.array([-112105.6, -132.6, 83704.1])
+EYE = CHARACTER + (CHARACTER - PLANET) / np.linalg.norm(CHARACTER - PLANET) * 1500
 RUNS = os.environ.get("IMP_RUNS", "off,on,real").split(",")
 SETTLE = float(os.environ.get("IMP_SETTLE", "20"))
 LOAD_SETTLE = float(os.environ.get("IMP_LOAD_SETTLE", "120"))
