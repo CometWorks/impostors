@@ -928,19 +928,24 @@ behind the air that is right, they show through the bright sky faintly. The impo
 drawn after it, cover the sky instead: from a planet's surface in daylight they are dark
 specks on the blue, and no cloud hides them.
 
-So when the camera is inside a planet's atmosphere (closer to its center than its
-`AtmosphereRadius`, the renderer's own test), the client plugin holds back
-`MyAtmosphereRenderer.RenderGBuffer` and the clouds without an atmosphere until
-`MyBillboardRenderer.Gather` has batched the frame's billboards. Then it draws the impostor
-quads, as above, and after them the atmosphere and the clouds. The scattered light is added
-onto the impostors as onto the stars, and the clouds are blended over them. The atmosphere
-reads the depth buffer to know how far the air reaches, and the quads don't write depth, so
-over an impostor it adds the whole path through the air, as for the sky behind it: right for
-an asteroid beyond the air, a little too much haze for a grid impostor inside it.
+So the client plugin holds back `MyAtmosphereRenderer.RenderGBuffer` and the clouds without
+an atmosphere until `MyBillboardRenderer.Gather` has batched the frame's billboards, while a
+planet with an atmosphere is in the world. It then draws the impostor quads that are seen
+through an atmosphere, as above, and after them the atmosphere and the clouds. The scattered
+light is added onto these quads as onto the stars, and the clouds are blended over them. The
+other quads follow before the transparent pass as before.
 
-Outside an atmosphere the order stays: there an impostor is usually between the camera and
-the planet, and the planet's haze must not cover it. One whose line of sight just grazes a
-planet's air gets none. With the mod only, impostors still cover the sky.
+A quad is seen through an atmosphere when its center is outside every planet's atmosphere
+sphere (its `AtmosphereRadius`, the renderer's own sphere) and the line from the camera to
+it crosses one of them. Past an atmosphere a line of sight can't meet the planet again, the
+sphere is convex, so only the sky is behind such a quad. The atmosphere reads the depth
+buffer to know how far the air reaches along a pixel, and the quads don't write depth, so
+it adds the air of the whole line of sight, which for these quads is the air in front of
+them. A quad inside an atmosphere, or in front of one, would get the haze up to the ground
+behind it: the impostor of an asteroid 3 km in front of a sunlit planet came out 1.4 times
+as bright as the real one (`tests/asteroid_lighting.py`, `day-planet`). Those keep the old
+order and no haze, as before. They are nearer than the quads drawn first on any line of
+sight, so the draw stays far to near. With the mod only, impostors still cover the sky.
 
 `tests/atmosphere_views.py` looks at the asteroid ring of the Octahedron design world from
 EarthLike's surface in daylight, with the impostors hidden and drawn, and counts the pixels
