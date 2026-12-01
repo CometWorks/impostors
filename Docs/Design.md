@@ -935,17 +935,19 @@ through an atmosphere, as above, and after them the atmosphere and the clouds. T
 light is added onto these quads as onto the stars, and the clouds are blended over them. The
 other quads follow before the transparent pass as before.
 
-A quad is seen through an atmosphere when its center is outside every planet's atmosphere
-sphere (its `AtmosphereRadius`, the renderer's own sphere) and the line from the camera to
-it crosses one of them. Past an atmosphere a line of sight can't meet the planet again, the
-sphere is convex, so only the sky is behind such a quad. The atmosphere reads the depth
-buffer to know how far the air reaches along a pixel, and the quads don't write depth, so
-it adds the air of the whole line of sight, which for these quads is the air in front of
-them. A quad inside an atmosphere, or in front of one, would get the haze up to the ground
-behind it: the impostor of an asteroid 3 km in front of a sunlit planet came out 1.4 times
-as bright as the real one (`tests/asteroid_lighting.py`, `day-planet`). Those keep the old
-order and no haze, as before. They are nearer than the quads drawn first on any line of
-sight, so the draw stays far to near. With the mod only, impostors still cover the sky.
+A quad is seen through an atmosphere when the line from the camera to its center crosses a
+planet's atmosphere sphere (its `AtmosphereRadius`, the renderer's own sphere) and the line
+past the quad meets neither the ground of a planet (its `MinimumRadius`) nor an atmosphere
+the quad isn't in: only sky is behind it. The atmosphere reads the depth buffer to know how
+far the air reaches along a pixel, and the quads don't write depth, so over such a quad it
+adds the air of the whole line of sight: the air in front of the quad, and for a quad in
+the air also the air past it up to the atmosphere's edge, thin for an asteroid. A quad with
+the ground behind it would get the haze up to the ground: the impostor of an asteroid 3 km in
+front of a sunlit planet came out 1.4 times as bright as the real one
+(`tests/asteroid_lighting.py`, `day-planet`). Those keep the old order and no haze, as
+before. On any line of sight they are nearer than the quads drawn first, since what is
+behind a quad is behind every quad in front of it, so the draw stays far to near. With the
+mod only, impostors still cover the sky.
 
 `tests/atmosphere_views.py` looks at the asteroid ring of the Octahedron design world from
 EarthLike's surface in daylight, with the impostors hidden and drawn, and counts the pixels

@@ -39,12 +39,11 @@ namespace ClientPlugin;
 // onto the lit scene, as far as the depth buffer says the view reaches, and the clouds are
 // blended over it. Drawn after them, an impostor's quad covers the bright sky with the
 // asteroid's own color, a dark speck in daylight, and no cloud hides it. So the atmosphere
-// and the clouds wait until the billboards are batched, the quads outside every atmosphere
-// whose line of sight crosses one are drawn first, and the atmosphere and clouds are drawn
-// over them like over the stars. Past an atmosphere a line of sight can't meet the planet
-// again, so the sky is all that is behind them and the air added is the air in front of
-// them. The other quads, in the air or in front of it, would get the haze up to the ground
-// behind them and keep the old order.
+// and the clouds wait until the billboards are batched, the quads whose line of sight
+// crosses an atmosphere and has only sky behind them are drawn first, and the atmosphere
+// and clouds are drawn over them like over the stars. The air added is then the air in
+// front of them, plus the thin air past them up to the atmosphere's edge. A quad with the
+// ground behind it would get the haze up to the ground, so the others keep the old order.
 public static class BillboardPriority
 {
     private const int Limit = Protocol.BillboardLimit;
@@ -256,6 +255,7 @@ public static class BillboardPriority
         private Vector3D camera;
         private Vector3D[] centers;
         private double[] radii;
+        private double[] grounds;
 
         public static Air Take()
         {
@@ -274,6 +274,7 @@ public static class BillboardPriority
                 camera = camera.Position,
                 centers = new Vector3D[count],
                 radii = new double[count],
+                grounds = new double[count],
             };
             var i = 0;
             foreach (var planet in planets)
@@ -282,28 +283,48 @@ public static class BillboardPriority
                     continue;
                 // The renderer's sphere (MyAtmosphereRenderer.RenderOne)
                 result.centers[i] = planet.PositionComp.GetPosition();
-                result.radii[i++] = planet.AtmosphereRadius;
+                result.radii[i] = planet.AtmosphereRadius;
+                result.grounds[i++] = planet.MinimumRadius;
             }
             return result;
         }
 
-        // Outside every atmosphere and the line of sight crosses one
+        // The line of sight crosses an atmosphere, and past the point it meets neither the
+        // ground of a planet nor another atmosphere: only sky is behind
         public bool Behind(Vector3D point)
         {
             var ray = point - camera;
             var length = ray.LengthSquared();
+            if (length <= 0)
+                return false;
             var crosses = false;
             for (var i = 0; i < centers.Length; i++)
             {
-                var r2 = radii[i] * radii[i];
                 var center = centers[i];
-                if ((point - center).LengthSquared() <= r2)
+                var r2 = radii[i] * radii[i];
+                if (Beyond(point, ray, length, center) <= grounds[i] * grounds[i])
                     return false;
-                var t = length > 0 ? MathHelper.Clamp(ray.Dot(center - camera) / length, 0, 1) : 0;
-                if ((camera + ray * t - center).LengthSquared() <= r2)
+                var inside = (point - center).LengthSquared() <= r2;
+                if (!inside && Beyond(point, ray, length, center) <= r2)
+                    return false;
+                if (inside || Between(ray, length, center) <= r2)
                     crosses = true;
             }
             return crosses;
+        }
+
+        // Squared distance from the center to the line of sight up to the point
+        private double Between(Vector3D ray, double length, Vector3D center)
+        {
+            var t = MathHelper.Clamp(ray.Dot(center - camera) / length, 0, 1);
+            return (camera + ray * t - center).LengthSquared();
+        }
+
+        // And past the point
+        private static double Beyond(Vector3D point, Vector3D ray, double length, Vector3D center)
+        {
+            var t = Math.Max(0, ray.Dot(center - point) / length);
+            return (point + ray * t - center).LengthSquared();
         }
     }
 
