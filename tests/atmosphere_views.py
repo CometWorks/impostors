@@ -6,12 +6,14 @@ instead, they show as dark specks on the blue.
 
 Offline in a client with the client plugin (the world's Impostors mod taken out, so the
 plugin loads the mod of this tree), from a spectator camera 4 km over sea level looking
-north at the ring, the Sun 25 degrees up in front. Per view two shots a few seconds apart:
+south at the ring, the Sun 25 degrees up in front. Per view two shots a few seconds apart:
 "none" with the impostors hidden (the mod's "real" mode, the real asteroids are too far to
 draw) and "impostors" with them drawn. Where an impostor covers the sky, the second shot must
-not be darker than the first: a pixel more than DARK (luminance 0-1) darker on a sky brighter
-than BRIGHT counts as a dark speck. PASS when a view has at most MAX_DARK of them, and some
-impostor pixels differ at all (else nothing was drawn).
+not be darker than the first: a pixel of a sky brighter than BRIGHT (luminance 0-1) that is
+more than DARK darker than in the first shot and than the median around it counts as a dark
+speck. The second test keeps out the clouds, which move between the shots: a headless client
+renders without the GPU and takes seconds per frame. PASS when a view has at most MAX_DARK
+dark speck pixels, and the plugin's stats say impostors were drawn.
 
     IMP_TASK=se2139 IMP_MOD_FOLDERS="3844217093:<OctahedronOres-Seed1>;3844217183:<pack>" \\
         uv run --no-project --with httpx --with pillow --with numpy \\
@@ -61,16 +63,23 @@ OUT = rig.TEST_ROOT / f"{rig.TASK}-atmosphere"
 
 # The planet's center is the origin, sea level 60 km, hills to 67.2 km, atmosphere 105 km.
 # From here the ring (104 to 136 km from the center) is 0.5 to 12 degrees over the horizon
-# to the north, 95 km away on average
+# to the south, 96 km away on average
 EYE_RADIUS = 64000.0
-LATITUDE, LONGITUDE = -24.0, 144.0
-SUN_ELEVATION, SUN_AZIMUTH = 25.0, 15.0
-# (name, pitch over the horizon, yaw from north)
-VIEWS = [("north", 4.0, 0.0), ("north-left", 4.0, -25.0)]
+LATITUDE, LONGITUDE = 26.0, 318.0
+SUN_ELEVATION, SUN_AZIMUTH = 25.0, 195.0
+# (name, pitch over the horizon, azimuth from north)
+VIEWS = [("south", 4.0, 180.0), ("south-west", 4.0, 205.0)]
 
 DARK = 0.04
 BRIGHT = 0.2
 MAX_DARK = 20
+# A median this wide (pixels) is the sky around an impostor
+SPECK = 9
+# The spectator's help panel, translucent over the clouds: top, left and right edges as parts
+# of the screen
+PANEL = (0.14, 0.54, 0.86)
+# Impostors drawn per view, from the plugin's stats
+DRAWN: dict[str, int] = {}
 
 
 def unit(v):
@@ -78,8 +87,9 @@ def unit(v):
 
 
 def frame():
-    """Eye, local up, north along the ground. Looking north (in the plane of world Y and the
-    local up) the spectator's world-up roll keeps the horizon level."""
+    """Eye, local up, north along the ground. Looking north or south (in the plane of world Y
+    and the local up) the spectator's world-up roll keeps the horizon level, upright on the
+    northern half."""
     la, lo = math.radians(LATITUDE), math.radians(LONGITUDE)
     up = np.array(
         [math.cos(la) * math.sin(lo), math.sin(la), -math.cos(la) * math.cos(lo)]
@@ -163,6 +173,8 @@ def run() -> None:
     eye, up, north = frame()
     try:
         api = client.wait_api()
+        # A frame of this view takes seconds to render without a GPU
+        api._client.timeout = 300
         api.load(str(world), online_mode="OFFLINE")
         local.wait(lambda: local.past_questions(api), 900, 2)
         rig.wait_world(api, timeout=2400)
@@ -179,11 +191,34 @@ def run() -> None:
                 write_mode(client, mode)
                 time.sleep(3)
                 shot = OUT / f"{name}-{kind}.png"
-                shot.write_bytes(api.screenshot_bytes(ignore_sprites=True))
+                shot.write_bytes(screenshot(api))
                 print(f"{name} {kind}: {shot}", flush=True)
+            drawn = drawn_count(client)
+            (OUT / f"{name}-drawn.txt").write_text(str(drawn))
         (client.appdata / "camera.txt").unlink(missing_ok=True)
     finally:
         client.stop()
+
+
+def drawn_count(client) -> int:
+    """Impostors drawn, from the stats the mod or the plugin's copy writes every second"""
+    for f in client.stats_files():
+        if f.exists():
+            m = re.search(r"\bdrawn=(\d+)", f.read_text(encoding="utf-8"))
+            if m:
+                return int(m.group(1))
+    return 0
+
+
+def screenshot(api) -> bytes:
+    """The game's main thread is slow to answer while rendering without a GPU"""
+    for attempt in range(5):
+        try:
+            return api.screenshot_bytes(ignore_sprites=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"screenshot failed ({e}), again", flush=True)
+            time.sleep(5)
+    return api.screenshot_bytes(ignore_sprites=True)
 
 
 def luminance(path: Path) -> np.ndarray:
@@ -194,7 +229,12 @@ def luminance(path: Path) -> np.ndarray:
 
 
 def analyze() -> bool:
-    from PIL import Image
+    from PIL import Image, ImageFilter
+
+    for name, _, _ in VIEWS:
+        f = OUT / f"{name}-drawn.txt"
+        if f.exists():
+            DRAWN[name] = int(f.read_text())
 
     ok = True
     for name, _, _ in VIEWS:
@@ -204,19 +244,33 @@ def analyze() -> bool:
             ok = False
             continue
         none, imp = luminance(none_path), luminance(imp_path)
+        around = (
+            np.asarray(
+                Image.fromarray((imp * 255).astype(np.uint8)).filter(
+                    ImageFilter.MedianFilter(SPECK)
+                ),
+                dtype=np.float32,
+            )
+            / 255
+        )
         sky = none > BRIGHT
-        dark = sky & (imp < none - DARK)
-        brighter = imp > none + DARK
+        h, w = sky.shape
+        y1, x0, x1 = (int(v) for v in (PANEL[0] * h, PANEL[1] * w, PANEL[2] * w))
+        sky[:y1, x0:x1] = False
+        dark = sky & (imp < none - DARK) & (imp < around - DARK)
+        brighter = (imp > none + DARK) & (imp > around + DARK)
         diff = np.repeat((none * 90).astype(np.uint8)[..., None], 3, axis=2)
         diff[dark] = (255, 0, 0)
         diff[brighter] = (0, 255, 0)
         Image.fromarray(diff).save(OUT / f"{name}-diff.png")
-        passed = dark.sum() <= MAX_DARK and dark.sum() + brighter.sum() > 0
+        drawn = DRAWN.get(name, 0)
+        passed = dark.sum() <= MAX_DARK and drawn > 0
         ok &= passed
         median = float(np.median(none[sky])) if sky.any() else 0.0
         print(
             f"{'PASS' if passed else 'FAIL'} {name}: {int(dark.sum())} dark speck pixels "
-            f"(at most {MAX_DARK}), {int(brighter.sum())} brighter, sky {median:.3f}",
+            f"(at most {MAX_DARK}), {int(brighter.sum())} brighter, sky {median:.3f}, "
+            f"{drawn} impostors drawn",
             flush=True,
         )
     return ok
