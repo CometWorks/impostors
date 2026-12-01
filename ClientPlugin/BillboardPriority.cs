@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading;
 using HarmonyLib;
 using Impostors;
+using Sandbox.Game.Entities.Planet;
 using Sandbox.ModAPI;
 using Shared.Logging;
 using VRage.FileSystem;
@@ -32,6 +33,15 @@ namespace ClientPlugin;
 // the LDR bucket and are drawn from there with the LDR pass's own code right before the
 // transparent pass, onto the lit scene. The LDR pass then draws only the rest of its bucket.
 // The quads still count as LDR billboards for the limit above.
+//
+// Inside an atmosphere they go even earlier. The game draws the atmosphere and the cloud
+// layers right before the billboards: the atmosphere adds the light its air scatters onto
+// the lit scene, the clouds are blended over it. Drawn after them, an impostor's quad covers
+// the bright sky with the asteroid's own color, a dark speck in daylight, and no cloud hides
+// it. So when the camera is inside a planet's atmosphere, the atmosphere and the clouds wait
+// until the billboards are batched, the impostors are drawn, and then they are drawn over
+// them like over the stars. Outside one an impostor is usually in front of the planet, where
+// its air must not cover it, so there the order stays.
 public static class BillboardPriority
 {
     private const int Limit = Protocol.BillboardLimit;
@@ -68,6 +78,20 @@ public static class BillboardPriority
     private static FieldInfo gbufferMain;
     private static PropertyInfo lbuffer;
     private static volatile bool earlyFailed;
+
+    // Drawing them before the atmosphere and the clouds
+    private static bool beforeAtmosphere;
+    private static MethodInfo renderAtmosphere;
+    private static MethodInfo renderClouds;
+    private static PropertyInfo resolvedDepth;
+    private static PropertyInfo srvDepth;
+    private static volatile bool inAtmosphere;
+    private static volatile bool atmosphereFailed;
+
+    // Written and read on the render thread
+    private static bool atmosphereWaits;
+    private static bool cloudsWait;
+    private static bool replaying;
 
     // For comparison shots: with this file in the plugin's storage the impostors stay in the
     // LDR pass
@@ -142,6 +166,50 @@ public static class BillboardPriority
         catch (Exception e)
         {
             log.Error(e, "Impostors will draw over thruster flames and transparent LCDs");
+            return;
+        }
+
+        try
+        {
+            var atmosphere = AccessTools.TypeByName("VRageRender.MyAtmosphereRenderer");
+            var clouds = AccessTools.TypeByName("VRageRender.MyCloudRenderer");
+            var billboards = AccessTools.TypeByName("VRageRender.MyBillboardRenderer");
+            var transparent = AccessTools.TypeByName("VRageRender.MyTransparentRendering");
+            var gbuffer = AccessTools.TypeByName("VRage.Render11.Resources.MyGBuffer");
+            var depthStencil = AccessTools.TypeByName("VRage.Render11.Resources.IDepthStencil");
+            renderAtmosphere = Required(AccessTools.DeclaredMethod(atmosphere, "RenderGBuffer"));
+            renderClouds = Required(AccessTools.DeclaredMethod(clouds, "Render"));
+            resolvedDepth = Required(AccessTools.Property(gbuffer, "ResolvedDepthStencil"));
+            srvDepth = Required(AccessTools.Property(depthStencil, "SrvDepth"));
+            var gather = Required(AccessTools.DeclaredMethod(billboards, "Gather"));
+            var render = Required(
+                Array.Find(
+                    transparent.GetMethods(BindingFlags.NonPublic | BindingFlags.Static),
+                    m => m.Name == "Render" && m.GetParameters().Length == 4
+                )
+            );
+            harmony.Patch(
+                renderAtmosphere,
+                prefix: new HarmonyMethod(typeof(BillboardPriority), nameof(AtmosphereWaits))
+            );
+            harmony.Patch(
+                renderClouds,
+                prefix: new HarmonyMethod(typeof(BillboardPriority), nameof(CloudsWait))
+            );
+            harmony.Patch(
+                gather,
+                postfix: new HarmonyMethod(typeof(BillboardPriority), nameof(DrawBeforeAtmosphere))
+            );
+            // Safety net, in case the billboards weren't gathered
+            harmony.Patch(
+                render,
+                postfix: new HarmonyMethod(typeof(BillboardPriority), nameof(DrawAtmosphere))
+            );
+            beforeAtmosphere = true;
+        }
+        catch (Exception e)
+        {
+            log.Error(e, "Impostors will draw over the sky and the clouds of an atmosphere");
         }
     }
 
@@ -167,12 +235,33 @@ public static class BillboardPriority
 
         if (tick % 60 == 0)
             onTop = File.Exists(OnTopFile);
+        inAtmosphere = beforeAtmosphere && !atmosphereFailed && InAtmosphere();
 
         // The mod lights the quads for where they are drawn
         if (early && !onTop && !earlyFailed)
             MyAPIGateway.Utilities.SendModMessage(ImpostorRenderer.HdrMessage, true);
         if (++tick % 3600 == 0)
             LogSummary();
+    }
+
+    // The renderer's test: closer to a planet's center than its atmosphere radius
+    // (MyAtmosphereRenderer.RenderOne)
+    private static bool InAtmosphere()
+    {
+        var camera = MyAPIGateway.Session.Camera;
+        var planets = MyPlanets.GetPlanets();
+        if (camera == null || planets == null)
+            return false;
+        var position = camera.Position;
+        foreach (var planet in planets)
+        {
+            if (!planet.HasAtmosphere)
+                continue;
+            var radius = (double)planet.AtmosphereRadius;
+            if ((position - planet.PositionComp.GetPosition()).LengthSquared() < radius * radius)
+                return true;
+        }
+        return false;
     }
 
     // The mod defines the material, a world without it doesn't
@@ -468,6 +557,69 @@ public static class BillboardPriority
         {
             earlyFailed = true;
             log.Error(e, "Impostors will draw over thruster flames and transparent LCDs");
+        }
+    }
+
+    // Runs on the render thread at the start of the transparent pass. Inside an atmosphere it
+    // keeps the atmosphere for later, with the clouds that go with it.
+    private static bool AtmosphereWaits()
+    {
+        atmosphereWaits = false;
+        cloudsWait = false;
+        if (replaying || !inAtmosphere || onTop || earlyFailed)
+            return true;
+        atmosphereWaits = true;
+        return false;
+    }
+
+    // The cloud layers of an atmosphere are drawn with it, the rest right after it
+    private static bool CloudsWait(uint atmosphereID)
+    {
+        if (replaying || !atmosphereWaits || atmosphereID != uint.MaxValue)
+            return true;
+        cloudsWait = true;
+        return false;
+    }
+
+    // Runs on the render thread once the billboards are in batches: the impostor quads, then
+    // the atmosphere and the clouds over them
+    private static void DrawBeforeAtmosphere(object rc)
+    {
+        if (!atmosphereWaits)
+            return;
+        try
+        {
+            var depth = resolvedDepth.GetValue(gbufferMain.GetValue(null));
+            DrawEarly(rc, srvDepth.GetValue(depth));
+        }
+        finally
+        {
+            DrawAtmosphere(rc);
+        }
+    }
+
+    private static void DrawAtmosphere(object rc)
+    {
+        if (!atmosphereWaits)
+            return;
+        var clouds = cloudsWait;
+        atmosphereWaits = false;
+        cloudsWait = false;
+        replaying = true;
+        try
+        {
+            renderAtmosphere.Invoke(null, new[] { rc });
+            if (clouds)
+                renderClouds.Invoke(null, new[] { rc, (object)uint.MaxValue });
+        }
+        catch (Exception e)
+        {
+            atmosphereFailed = true;
+            log.Error(e, "Impostors will draw over the sky and the clouds of an atmosphere");
+        }
+        finally
+        {
+            replaying = false;
         }
     }
 

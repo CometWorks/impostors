@@ -880,6 +880,8 @@ What each client gets:
 The game draws a frame's transparent things in this order (`MyTransparentRendering.Render`
 and `MyRender11.DrawGameScene`, decompiled 1.210):
 
+0. The atmosphere, its scattered light added onto the lit scene, and the cloud layers
+   blended over it.
 1. `AdditiveBottom` billboards, added onto the lit scene.
 2. The order independent pass: `Standard` billboards (thruster flames among them), GPU
    particles, glass and other transparent models, such as the screen of a transparent LCD.
@@ -915,7 +917,34 @@ out about 1.4 times as bright under Seed 2's 150 as under the game's 50, so the 
 with its cube root, relative to 150.
 
 `tests/transparent.py` shoots a transparent LCD and two thruster flames in front of asteroid
-impostors both ways. A file named `Impostors.ontop` in the client's `Storage` folder makes the
+impostors both ways.
+
+## Inside an atmosphere (SE-2139)
+
+Step 0 above comes before every billboard. The atmosphere shader
+(`Transparent/Atmosphere/AtmosphereGBuffer.hlsl`) only adds: the light the air scatters
+towards the camera, with alpha 1, so whatever is behind it stays. For the real asteroids
+behind the air that is right, they show through the bright sky faintly. The impostor quads,
+drawn after it, cover the sky instead: from a planet's surface in daylight they are dark
+specks on the blue, and no cloud hides them.
+
+So when the camera is inside a planet's atmosphere (closer to its center than its
+`AtmosphereRadius`, the renderer's own test), the client plugin holds back
+`MyAtmosphereRenderer.RenderGBuffer` and the clouds without an atmosphere until
+`MyBillboardRenderer.Gather` has batched the frame's billboards. Then it draws the impostor
+quads, as above, and after them the atmosphere and the clouds. The scattered light is added
+onto the impostors as onto the stars, and the clouds are blended over them. The atmosphere
+reads the depth buffer to know how far the air reaches, and the quads don't write depth, so
+over an impostor it adds the whole path through the air, as for the sky behind it: right for
+an asteroid beyond the air, a little too much haze for a grid impostor inside it.
+
+Outside an atmosphere the order stays: there an impostor is usually between the camera and
+the planet, and the planet's haze must not cover it. One whose line of sight just grazes a
+planet's air gets none. With the mod only, impostors still cover the sky.
+
+`tests/atmosphere_views.py` looks at the asteroid ring of the Octahedron design world from
+EarthLike's surface in daylight, with the impostors hidden and drawn, and counts the pixels
+of the sky the impostors make darker. A file named `Impostors.ontop` in the client's `Storage` folder makes the
 plugin leave the impostors in step 5, for comparison.
 
 ## Grids (SE-382)

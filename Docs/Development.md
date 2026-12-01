@@ -56,6 +56,9 @@ the whitelist, loading the mod in the game does.
   billboards); with `IMP_PLUGIN=1` only impostor quads go. See its docstring.
 - `tests/transparent.py` checks that impostors draw behind a transparent LCD's screen and
   thruster flames with the client plugin (SE-1541), offline. See its docstring.
+- `tests/atmosphere_views.py` looks at the asteroid ring of the Octahedron design world from
+  the EarthLike planet's surface in daylight, offline with the client plugin, and checks that
+  the impostors don't darken the sky they cover (SE-2139). See its docstring.
 - `tests/streaming.py` checks the hand-over when the player arrives fast: it jumps from 5 km
   to next to the station, a safe zone and an asteroid, deep into the replication cube, and
   checks that the impostor stays and is drawn until the real entity draws, at the full
