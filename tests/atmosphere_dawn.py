@@ -1,7 +1,14 @@
-"""The asteroid ring over a sunrise (SE-2139): atmosphere_views.py's spot on EarthLike's surface
-and its south view of the ring, with the Sun stepped from deep night through dawn to day.
-The client probe's sun.txt sets the direction to the Sun at once, so the steps don't wait for
-the day to turn.
+"""The asteroid ring over a sunrise (SE-2139), from a fixed spot of the Octahedron design world
+with a fixed view, the Sun stepped from deep night through dawn to day. The client probe's
+sun.txt sets the direction to the Sun at once, so the steps don't wait for the day to turn.
+The steps are degrees of the Sun over the horizon the eye sees, the sea level sphere's: on
+this small planet it is 20 degrees below level 4 km up.
+
+Spots (IMP_SPOT):
+
+- surface: atmosphere_views.py's, 4 km over sea level, looking south at the ring 96 km away
+- air: 25 km up, looking south 60 degrees up at the part of the ring 16 to 45 km away, where
+  the game draws the real asteroids at a 50 km view distance
 
 Runs, offline in a client with the client plugin:
 
@@ -10,13 +17,13 @@ Runs, offline in a client with the client plugin:
   than both the hidden shot and their own surroundings, the median sky brightness and the
   impostors drawn.
 - real (IMP_DAWN_RUN=real): the impostors hidden and the world's view distance at
-  IMP_VIEW_DISTANCE (120 km), to show the real asteroids where the game draws them.
+  IMP_VIEW_DISTANCE (50 km), to show the real asteroids where the game draws them.
 
     IMP_TASK=se2139 IMP_MOD_FOLDERS="..." uv run --no-project --with httpx --with pillow \\
         --with numpy python tests/atmosphere_dawn.py
 
-IMP_ELEVATIONS (the Sun over the horizon per step, degrees), IMP_SUN_AZIMUTH (150, from
-north, the view looks south at 180), IMP_SETTLE (seconds per step, 20). Files in
+IMP_STEPS (the Sun over the horizon per step, degrees), IMP_SUN_AZIMUTH (150, from north,
+the views look south at 180), IMP_SETTLE (seconds per step, 20). Files in
 ~/.se-test/<task>-dawn: <step>-<kind>.png and dawn.txt.
 
     python tests/atmosphere_dawn.py sheet before:<dir> after:<dir> real:<dir> <out.png>
@@ -26,6 +33,7 @@ puts the runs side by side, a row per step.
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -41,24 +49,32 @@ import rig  # noqa: E402
 from level_views import offline_client, write_mode  # noqa: E402
 
 RUN = os.environ.get("IMP_DAWN_RUN", "impostors")
-ELEVATIONS = [
+STEPS = [
     float(e)
-    for e in os.environ.get("IMP_ELEVATIONS", "-18,-8,-4,-2,0,2,4,8,15,30").split(",")
+    for e in os.environ.get("IMP_STEPS", "-25,-12,-6,-3,0,3,6,12,25,50").split(",")
 ]
 SUN_AZIMUTH = float(os.environ.get("IMP_SUN_AZIMUTH", "150"))
-VIEW_DISTANCE = int(os.environ.get("IMP_VIEW_DISTANCE", "120000"))
+VIEW_DISTANCE = int(os.environ.get("IMP_VIEW_DISTANCE", "50000"))
 SETTLE = float(os.environ.get("IMP_SETTLE", "20"))
-OUT = rig.TEST_ROOT / f"{rig.TASK}-dawn"
-VIEW = ("south", 4.0, 180.0)
+SPOT = os.environ.get("IMP_SPOT", "surface")
+# Distance from the planet's center, latitude, longitude, view pitch and azimuth
+SPOTS = {
+    "surface": (64000.0, 26.0, 318.0, 4.0, 180.0),
+    "air": (85000.0, 32.0, 164.0, 60.0, 180.0),
+}
+av.EYE_RADIUS, av.LATITUDE, av.LONGITUDE, PITCH, AZIMUTH = SPOTS[SPOT]
+SEA_LEVEL = 60000.0
+DIP = math.degrees(math.acos(SEA_LEVEL / av.EYE_RADIUS))
+OUT = rig.TEST_ROOT / f"{rig.TASK}-dawn-{SPOT}"
 
 
-def step_name(i: int, elevation: float) -> str:
-    return f"{i:02d}-sun{elevation:+05.1f}"
+def step_name(i: int, step: float) -> str:
+    return f"{i:02d}-sun{step:+05.1f}"
 
 
-def sun_line(elevation: float) -> str:
+def sun_line(step: float) -> str:
     _, up, north = av.frame()
-    s = av.direction(up, north, elevation, SUN_AZIMUTH)
+    s = av.direction(up, north, step - DIP, SUN_AZIMUTH)
     return f"{s[0]:.6f} {s[1]:.6f} {s[2]:.6f}"
 
 
@@ -67,7 +83,7 @@ def run() -> None:
     client.quality = av.QUALITY
     world = client.appdata / "Saves" / av.WORLD_NAME
     _, up, north = av.frame()
-    first_sun = av.direction(up, north, ELEVATIONS[0], SUN_AZIMUTH)
+    first_sun = av.direction(up, north, STEPS[0] - DIP, SUN_AZIMUTH)
     ids = av.prepare(world, VIEW_DISTANCE if RUN == "real" else 15000, first_sun)
     client.appdata.mkdir(parents=True, exist_ok=True)
     (client.appdata / "Impostors.cfg").write_text(
@@ -76,12 +92,11 @@ def run() -> None:
     )
     for name in ("camera.txt", "exposure.txt", "sun.txt"):
         (client.appdata / name).unlink(missing_ok=True)
-    (client.appdata / "sun.txt").write_text(sun_line(ELEVATIONS[0]))
+    (client.appdata / "sun.txt").write_text(sun_line(STEPS[0]))
     client.launch(0)
     av.stage_mods(client.appdata / "Mods", ids)
     write_mode(client, "real" if RUN == "real" else "")
     eye, up, north = av.frame()
-    _, pitch, azimuth = VIEW
     try:
         api = client.wait_api()
         api._client.timeout = 300
@@ -90,7 +105,7 @@ def run() -> None:
         rig.wait_world(api, timeout=2400)
         rig.ensure_character(api)
         rig.focus_gameplay(api)
-        forward = av.direction(up, north, pitch, azimuth)
+        forward = av.direction(up, north, PITCH, AZIMUTH)
         (client.appdata / "camera.txt").write_text(av.camera_line(eye, forward))
         time.sleep(av.LOAD_SETTLE)
         kinds = (
@@ -98,7 +113,7 @@ def run() -> None:
             if RUN == "real"
             else [("real", "none"), ("", "impostors")]
         )
-        for i, elevation in enumerate(ELEVATIONS):
+        for i, elevation in enumerate(STEPS):
             (client.appdata / "sun.txt").write_text(sun_line(elevation))
             # The eye adaptation follows the new light
             time.sleep(SETTLE)
@@ -143,7 +158,7 @@ def compare(none_path: Path, imp_path: Path) -> tuple[int, int, float]:
 
 def analyze() -> None:
     lines = []
-    for i, elevation in enumerate(ELEVATIONS):
+    for i, elevation in enumerate(STEPS):
         name = step_name(i, elevation)
         none, imp = OUT / f"{name}-none.png", OUT / f"{name}-impostors.png"
         if not (none.exists() and imp.exists()):
@@ -167,7 +182,7 @@ def sheet(columns: list[tuple[str, Path]], out: Path) -> None:
     width = 640
     cells = {}
     for label, folder in columns:
-        for i, elevation in enumerate(ELEVATIONS):
+        for i, elevation in enumerate(STEPS):
             name = step_name(i, elevation)
             for kind in ("impostors", "real"):
                 path = folder / f"{name}-{kind}.png"
@@ -178,22 +193,20 @@ def sheet(columns: list[tuple[str, Path]], out: Path) -> None:
                     )
                     break
     height = next(iter(cells.values())).size[1]
-    image = Image.new(
-        "RGB", (width * len(columns), 30 + height * len(ELEVATIONS)), "white"
-    )
+    image = Image.new("RGB", (width * len(columns), 30 + height * len(STEPS)), "white")
     draw = ImageDraw.Draw(image)
     for c, (label, _) in enumerate(columns):
         draw.text((c * width + 8, 4), label, fill="black", font=font)
-        for r, elevation in enumerate(ELEVATIONS):
+        for r, elevation in enumerate(STEPS):
             if (label, r) in cells:
                 image.paste(cells[label, r], (c * width, 30 + r * height))
                 y = 30 + r * height + height - 30
                 draw.rectangle(
-                    (c * width, y - 2, c * width + 130, y + 26), fill="black"
+                    (c * width, y - 2, c * width + 300, y + 26), fill="black"
                 )
                 draw.text(
                     (c * width + 6, y),
-                    f"sun {elevation:+.0f} deg",
+                    f"sun {elevation:+.0f} deg over the horizon",
                     fill="white",
                     font=font,
                 )
