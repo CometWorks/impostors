@@ -294,7 +294,7 @@ namespace Impostors
         private const float DetailMean = 0.75f;
 
         // Meters per tile by default, the storage file "detail" overrides it, 0 turns it off
-        private const float DetailTile = 128f;
+        private const float DetailTile = 256f;
         private float detailTile = DetailTile;
 
         // Own billboards, they carry a UV size per quad; three frames of them, the render

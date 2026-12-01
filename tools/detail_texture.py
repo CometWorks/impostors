@@ -12,6 +12,11 @@ rms: the relative contrast (standard deviation over the mean) of the full resolu
 texture. slope: the power spectrum falls as frequency^-slope; 2 is natural rock-like
 noise, lower puts more of the contrast into the fine detail. cutoff: cycles per tile below
 which the noise fades, 0 for none.
+
+The textures in the mod were made with these, 256 m tiles in the renderer:
+
+    ImpostorDetail.dds     512 0.35 2.0 1 0 6,0.12,0.6
+    ImpostorDetailLdr.dds  512 0.18 2.0 1 0 6,0.12,0.3
 """
 
 import struct
