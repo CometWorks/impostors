@@ -56,7 +56,13 @@ def veins(
     f = np.fft.fftfreq(size) * size
     fx, fy = np.meshgrid(f, f)
     k = np.sqrt(fx * fx + fy * fy)
-    band = np.exp(-(((k - cycles) / (cycles * 0.6)) ** 2))
+    # From cycles up, falling with frequency: crack-like lines, not smooth loops
+    ratio = np.maximum(k, 1e-6) / cycles
+    band = np.where(
+        ratio >= 1,
+        ratio**-1.5 * np.exp(-((ratio / 5) ** 4)),
+        np.exp(-(((ratio - 1) / 0.5) ** 2)),
+    )
     band[0, 0] = 0
     field = np.real(np.fft.ifft2(band * np.exp(2j * np.pi * rng.random((size, size)))))
     field /= field.std()

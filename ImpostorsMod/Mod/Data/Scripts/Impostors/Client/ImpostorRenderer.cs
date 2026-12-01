@@ -283,6 +283,13 @@ namespace Impostors
             DetailMaterialName
         );
 
+        // Without the plugin's early draw the texture lands after tone mapping, at its full
+        // contrast: a weaker one for that
+        public const string DetailLdrMaterialName = "ImpostorDetailLdr";
+        private static readonly MyStringId DetailLdrMaterial = MyStringId.GetOrCompute(
+            DetailLdrMaterialName
+        );
+
         // The texture's mean: the quads' color is divided by it
         private const float DetailMean = 0.75f;
 
@@ -300,6 +307,12 @@ namespace Impostors
         };
         private int detailFrame;
         private int detailUsed;
+
+        // Stats: asteroid quads drawn with the pattern last frame, and the billboards they took
+        private int detailQuads;
+        private int detailPieces;
+        private int lastDetailQuads;
+        private int lastDetailPieces;
 
         // Debug: lighting terms instead of the fitted ones, for calibration rigs (SE-1685):
         // the sun's term and how far it wraps past the terminator (NaN keeps the fitted
@@ -1203,6 +1216,10 @@ namespace Impostors
                     + sunScale.ToString("0.000")
                     + " hdr="
                     + (Hdr ? 1 : 0)
+                    + " detailquads="
+                    + lastDetailQuads
+                    + " detailpieces="
+                    + lastDetailPieces
                     + " cube="
                     + ((ambientCubeOverridden ? ambientCubeOverride : ambientCube) != null ? 1 : 0)
                     + " shadeus="
@@ -1895,6 +1912,10 @@ namespace Impostors
             drawnQuads = 0;
             detailFrame = (detailFrame + 1) % detailPool.Length;
             detailUsed = 0;
+            lastDetailQuads = detailQuads;
+            lastDetailPieces = detailPieces;
+            detailQuads = 0;
+            detailPieces = 0;
             try
             {
                 foreach (var part in parts)
@@ -2346,8 +2367,19 @@ namespace Impostors
                 var half = shape.HalfSizes[i];
                 if (detailTile > 0 && voxel)
                 {
-                    DrawDetail(state.Id, shape.Centers[i], face, half, color, position, rotation);
-                    drawnQuads++;
+                    // The pieces are billboards each: they count against the budget
+                    var pieces = DrawDetail(
+                        state.Id,
+                        shape.Centers[i],
+                        face,
+                        half,
+                        color,
+                        position,
+                        rotation
+                    );
+                    drawnQuads += pieces;
+                    detailQuads++;
+                    detailPieces += pieces;
                     continue;
                 }
                 MyTransparentGeometry.AddBillboardOriented(
@@ -2366,7 +2398,7 @@ namespace Impostors
         }
 
         // A quad as pieces of the detail texture's tiles, see detailTile
-        private void DrawDetail(
+        private int DrawDetail(
             long id,
             Vector3 center,
             byte face,
@@ -2396,6 +2428,7 @@ namespace Impostors
             linear.W = 1;
             var camera = MyAPIGateway.Session.Camera.Position;
             var pool = detailPool[detailFrame];
+            var pieces = 0;
             for (var ta = (float)Math.Floor(a0 / tile); ta * tile < a1; ta++)
             {
                 var pa0 = Math.Max(a0, ta * tile);
@@ -2453,7 +2486,7 @@ namespace Impostors
                     );
                     b.UVOffset = new Vector2(ta + 1 - pa1 / tile, tb + 1 - pb1 / tile);
                     b.UVSize = new Vector2((pa1 - pa0) / tile, (pb1 - pb0) / tile);
-                    b.Material = DetailMaterial;
+                    b.Material = Hdr ? DetailMaterial : DetailLdrMaterial;
                     b.BlendType = MyBillboard.BlendTypeEnum.LDR;
                     b.LocalType = MyBillboard.LocalTypeEnum.Custom;
                     b.Color = linear;
@@ -2466,8 +2499,10 @@ namespace Impostors
                     var mid = (b.Position0 + b.Position2) * 0.5;
                     b.DistanceSquared = (float)Vector3D.DistanceSquared(camera, mid);
                     MyTransparentGeometry.AddBillboard(b, false);
+                    pieces++;
                 }
             }
+            return pieces;
         }
 
         private static Vector3D Corner(
