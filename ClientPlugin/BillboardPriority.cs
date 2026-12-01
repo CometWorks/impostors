@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading;
 using HarmonyLib;
 using Impostors;
+using Sandbox.Game.Entities.Planet;
 using Sandbox.ModAPI;
 using Shared.Logging;
 using VRage.FileSystem;
@@ -32,6 +33,17 @@ namespace ClientPlugin;
 // the LDR bucket and are drawn from there with the LDR pass's own code right before the
 // transparent pass, onto the lit scene. The LDR pass then draws only the rest of its bucket.
 // The quads still count as LDR billboards for the limit above.
+//
+// Quads seen through a planet's air go even earlier. The game draws the atmosphere and the
+// cloud layers right before the billboards: the atmosphere adds the light its air scatters
+// onto the lit scene, as far as the depth buffer says the view reaches, and the clouds are
+// blended over it. Drawn after them, an impostor's quad covers the bright sky with the
+// asteroid's own color, a dark speck in daylight, and no cloud hides it. So the atmosphere
+// and the clouds wait until the billboards are batched, the quads whose line of sight
+// crosses an atmosphere and has only sky behind them are drawn first, and the atmosphere
+// and clouds are drawn over them like over the stars. The air added is then the air in
+// front of them, plus the thin air past them up to the atmosphere's edge. A quad with the
+// ground behind it would get the haze up to the ground, so the others keep the old order.
 public static class BillboardPriority
 {
     private const int Limit = Protocol.BillboardLimit;
@@ -69,6 +81,20 @@ public static class BillboardPriority
     private static PropertyInfo lbuffer;
     private static volatile bool earlyFailed;
 
+    // Drawing them before the atmosphere and the clouds
+    private static bool beforeAtmosphere;
+    private static MethodInfo renderAtmosphere;
+    private static MethodInfo renderClouds;
+    private static PropertyInfo resolvedDepth;
+    private static PropertyInfo srvDepth;
+    private static volatile Air air;
+    private static volatile bool atmosphereFailed;
+
+    // Written and read on the render thread
+    private static bool atmosphereWaits;
+    private static bool cloudsWait;
+    private static bool replaying;
+
     // For comparison shots: with this file in the plugin's storage the impostors stay in the
     // LDR pass
     private static readonly string OnTopFile = Path.Combine(
@@ -81,6 +107,9 @@ public static class BillboardPriority
     // The impostor quads of the frame in the buffer, written and read on the render thread
     private static int earlyStart;
     private static int earlyCount;
+
+    // How many of them, at the front, are seen through an atmosphere
+    private static int behindAir;
     private static MyBillboard[] scratch = new MyBillboard[1024];
 
     // The last frame, written on the render thread
@@ -142,6 +171,50 @@ public static class BillboardPriority
         catch (Exception e)
         {
             log.Error(e, "Impostors will draw over thruster flames and transparent LCDs");
+            return;
+        }
+
+        try
+        {
+            var atmosphere = AccessTools.TypeByName("VRageRender.MyAtmosphereRenderer");
+            var clouds = AccessTools.TypeByName("VRageRender.MyCloudRenderer");
+            var billboards = AccessTools.TypeByName("VRageRender.MyBillboardRenderer");
+            var transparent = AccessTools.TypeByName("VRageRender.MyTransparentRendering");
+            var gbuffer = AccessTools.TypeByName("VRage.Render11.Resources.MyGBuffer");
+            var depthStencil = AccessTools.TypeByName("VRage.Render11.Resources.IDepthStencil");
+            renderAtmosphere = Required(AccessTools.DeclaredMethod(atmosphere, "RenderGBuffer"));
+            renderClouds = Required(AccessTools.DeclaredMethod(clouds, "Render"));
+            resolvedDepth = Required(AccessTools.Property(gbuffer, "ResolvedDepthStencil"));
+            srvDepth = Required(AccessTools.Property(depthStencil, "SrvDepth"));
+            var gather = Required(AccessTools.DeclaredMethod(billboards, "Gather"));
+            var render = Required(
+                Array.Find(
+                    transparent.GetMethods(BindingFlags.NonPublic | BindingFlags.Static),
+                    m => m.Name == "Render" && m.GetParameters().Length == 4
+                )
+            );
+            harmony.Patch(
+                renderAtmosphere,
+                prefix: new HarmonyMethod(typeof(BillboardPriority), nameof(AtmosphereWaits))
+            );
+            harmony.Patch(
+                renderClouds,
+                prefix: new HarmonyMethod(typeof(BillboardPriority), nameof(CloudsWait))
+            );
+            harmony.Patch(
+                gather,
+                postfix: new HarmonyMethod(typeof(BillboardPriority), nameof(DrawBeforeAtmosphere))
+            );
+            // Safety net, in case the billboards weren't gathered
+            harmony.Patch(
+                render,
+                postfix: new HarmonyMethod(typeof(BillboardPriority), nameof(DrawAtmosphere))
+            );
+            beforeAtmosphere = true;
+        }
+        catch (Exception e)
+        {
+            log.Error(e, "Impostors will draw over the sky and the clouds of an atmosphere");
         }
     }
 
@@ -167,12 +240,92 @@ public static class BillboardPriority
 
         if (tick % 60 == 0)
             onTop = File.Exists(OnTopFile);
+        air = beforeAtmosphere && !atmosphereFailed ? Air.Take() : null;
 
         // The mod lights the quads for where they are drawn
         if (early && !onTop && !earlyFailed)
             MyAPIGateway.Utilities.SendModMessage(ImpostorRenderer.HdrMessage, true);
         if (++tick % 3600 == 0)
             LogSummary();
+    }
+
+    // The camera and the atmospheres of the planets, for the render thread
+    private sealed class Air
+    {
+        private Vector3D camera;
+        private Vector3D[] centers;
+        private double[] radii;
+        private double[] grounds;
+
+        public static Air Take()
+        {
+            var camera = MyAPIGateway.Session.Camera;
+            var planets = MyPlanets.GetPlanets();
+            if (camera == null || planets == null)
+                return null;
+            var count = 0;
+            foreach (var planet in planets)
+                if (planet.HasAtmosphere)
+                    count++;
+            if (count == 0)
+                return null;
+            var result = new Air
+            {
+                camera = camera.Position,
+                centers = new Vector3D[count],
+                radii = new double[count],
+                grounds = new double[count],
+            };
+            var i = 0;
+            foreach (var planet in planets)
+            {
+                if (!planet.HasAtmosphere)
+                    continue;
+                // The renderer's sphere (MyAtmosphereRenderer.RenderOne)
+                result.centers[i] = planet.PositionComp.GetPosition();
+                result.radii[i] = planet.AtmosphereRadius;
+                result.grounds[i++] = planet.MinimumRadius;
+            }
+            return result;
+        }
+
+        // The line of sight crosses an atmosphere, and past the point it meets neither the
+        // ground of a planet nor another atmosphere: only sky is behind
+        public bool Behind(Vector3D point)
+        {
+            var ray = point - camera;
+            var length = ray.LengthSquared();
+            if (length <= 0)
+                return false;
+            var crosses = false;
+            for (var i = 0; i < centers.Length; i++)
+            {
+                var center = centers[i];
+                var r2 = radii[i] * radii[i];
+                if (Beyond(point, ray, length, center) <= grounds[i] * grounds[i])
+                    return false;
+                var inside = (point - center).LengthSquared() <= r2;
+                if (!inside && Beyond(point, ray, length, center) <= r2)
+                    return false;
+                if (inside || Between(ray, length, center) <= r2)
+                    crosses = true;
+            }
+            return crosses;
+        }
+
+        // Squared distance from the center to the line of sight up to the point
+        private double Between(Vector3D ray, double length, Vector3D center)
+        {
+            var t = MathHelper.Clamp(ray.Dot(center - camera) / length, 0, 1);
+            return (camera + ray * t - center).LengthSquared();
+        }
+
+        // And past the point
+        private static double Beyond(Vector3D point, Vector3D ray, double length, Vector3D center)
+        {
+            var t = Math.Max(0, ray.Dot(center - point) / length);
+            return (point + ray * t - center).LengthSquared();
+        }
     }
 
     // The mod defines the material, a world without it doesn't
@@ -357,6 +510,8 @@ public static class BillboardPriority
             ToFront(buffer, ldrStart, ldrEnd, kept);
             earlyStart = ldrStart;
             earlyCount = kept;
+            var a = air;
+            behindAir = a == null ? 0 : BehindAirToFront(buffer, ldrStart, kept, a);
         }
 
         Volatile.Write(ref lastTotal, total);
@@ -404,6 +559,28 @@ public static class BillboardPriority
         Array.Clear(scratch, 0, others);
     }
 
+    // Moves the quads seen through an atmosphere to the front of the impostor quads, both
+    // groups keep their order. Those are farther than the rest on any line of sight, so
+    // drawing them first keeps far to near.
+    private static int BehindAirToFront(MyBillboard[] buffer, int start, int count, Air a)
+    {
+        if (scratch.Length < count)
+            scratch = new MyBillboard[Math.Max(count, scratch.Length * 2)];
+        var write = start;
+        var others = 0;
+        for (var read = start; read < start + count; read++)
+        {
+            var billboard = buffer[read];
+            if (a.Behind((billboard.Position0 + billboard.Position2) * 0.5))
+                buffer[write++] = billboard;
+            else
+                scratch[others++] = billboard;
+        }
+        Array.Copy(scratch, 0, buffer, write, others);
+        Array.Clear(scratch, 0, others);
+        return write - start;
+    }
+
     // Runs on the render thread right before the transparent pass, after the billboards
     // were put into batches: runs of one texture within a bucket. Draws the batches of the
     // impostor quads with the LDR pass's code onto the lit scene and leaves the LDR pass the
@@ -414,7 +591,12 @@ public static class BillboardPriority
             return;
         var end = earlyStart + earlyCount;
         earlyCount = 0;
+        DrawUpTo(rc, depthRead, end);
+    }
 
+    // Draws the batches at the front of the LDR bucket up to that billboard
+    private static void DrawUpTo(object rc, object depthRead, int end)
+    {
         try
         {
             var bucket = bucketBatches.GetValue(LdrBucket);
@@ -468,6 +650,72 @@ public static class BillboardPriority
         {
             earlyFailed = true;
             log.Error(e, "Impostors will draw over thruster flames and transparent LCDs");
+        }
+    }
+
+    // Runs on the render thread at the start of the transparent pass. With planets that have
+    // an atmosphere it keeps the atmosphere for later, with the clouds that go with it.
+    private static bool AtmosphereWaits()
+    {
+        atmosphereWaits = false;
+        cloudsWait = false;
+        if (replaying || air == null || onTop || earlyFailed)
+            return true;
+        atmosphereWaits = true;
+        return false;
+    }
+
+    // The cloud layers of an atmosphere are drawn with it, the rest right after it
+    private static bool CloudsWait(uint atmosphereID)
+    {
+        if (replaying || !atmosphereWaits || atmosphereID != uint.MaxValue)
+            return true;
+        cloudsWait = true;
+        return false;
+    }
+
+    // Runs on the render thread once the billboards are in batches: the impostor quads seen
+    // through an atmosphere, then the atmosphere and the clouds over them
+    private static void DrawBeforeAtmosphere(object rc)
+    {
+        if (!atmosphereWaits)
+            return;
+        try
+        {
+            if (earlyCount > 0 && behindAir > 0)
+            {
+                var depth = resolvedDepth.GetValue(gbufferMain.GetValue(null));
+                DrawUpTo(rc, srvDepth.GetValue(depth), earlyStart + behindAir);
+            }
+        }
+        finally
+        {
+            DrawAtmosphere(rc);
+        }
+    }
+
+    private static void DrawAtmosphere(object rc)
+    {
+        if (!atmosphereWaits)
+            return;
+        var clouds = cloudsWait;
+        atmosphereWaits = false;
+        cloudsWait = false;
+        replaying = true;
+        try
+        {
+            renderAtmosphere.Invoke(null, new[] { rc });
+            if (clouds)
+                renderClouds.Invoke(null, new[] { rc, (object)uint.MaxValue });
+        }
+        catch (Exception e)
+        {
+            atmosphereFailed = true;
+            log.Error(e, "Impostors will draw over the sky and the clouds of an atmosphere");
+        }
+        finally
+        {
+            replaying = false;
         }
     }
 

@@ -880,6 +880,8 @@ What each client gets:
 The game draws a frame's transparent things in this order (`MyTransparentRendering.Render`
 and `MyRender11.DrawGameScene`, decompiled 1.210):
 
+0. The atmosphere, its scattered light added onto the lit scene, and the cloud layers
+   blended over it.
 1. `AdditiveBottom` billboards, added onto the lit scene.
 2. The order independent pass: `Standard` billboards (thruster flames among them), GPU
    particles, glass and other transparent models, such as the screen of a transparent LCD.
@@ -915,7 +917,41 @@ out about 1.4 times as bright under Seed 2's 150 as under the game's 50, so the 
 with its cube root, relative to 150.
 
 `tests/transparent.py` shoots a transparent LCD and two thruster flames in front of asteroid
-impostors both ways. A file named `Impostors.ontop` in the client's `Storage` folder makes the
+impostors both ways.
+
+## Inside an atmosphere (SE-2139)
+
+Step 0 above comes before every billboard. The atmosphere shader
+(`Transparent/Atmosphere/AtmosphereGBuffer.hlsl`) only adds: the light the air scatters
+towards the camera, with alpha 1, so whatever is behind it stays. For the real asteroids
+behind the air that is right, they show through the bright sky faintly. The impostor quads,
+drawn after it, cover the sky instead: from a planet's surface in daylight they are dark
+specks on the blue, and no cloud hides them.
+
+So the client plugin holds back `MyAtmosphereRenderer.RenderGBuffer` and the clouds without
+an atmosphere until `MyBillboardRenderer.Gather` has batched the frame's billboards, while a
+planet with an atmosphere is in the world. It then draws the impostor quads that are seen
+through an atmosphere, as above, and after them the atmosphere and the clouds. The scattered
+light is added onto these quads as onto the stars, and the clouds are blended over them. The
+other quads follow before the transparent pass as before.
+
+A quad is seen through an atmosphere when the line from the camera to its center crosses a
+planet's atmosphere sphere (its `AtmosphereRadius`, the renderer's own sphere) and the line
+past the quad meets neither the ground of a planet (its `MinimumRadius`) nor an atmosphere
+the quad isn't in: only sky is behind it. The atmosphere reads the depth buffer to know how
+far the air reaches along a pixel, and the quads don't write depth, so over such a quad it
+adds the air of the whole line of sight: the air in front of the quad, and for a quad in
+the air also the air past it up to the atmosphere's edge, thin for an asteroid. A quad with
+the ground behind it would get the haze up to the ground: the impostor of an asteroid 3 km in
+front of a sunlit planet came out 1.4 times as bright as the real one
+(`tests/asteroid_lighting.py`, `day-planet`). Those keep the old order and no haze, as
+before. On any line of sight they are nearer than the quads drawn first, since what is
+behind a quad is behind every quad in front of it, so the draw stays far to near. With the
+mod only, impostors still cover the sky.
+
+`tests/atmosphere_views.py` looks at the asteroid ring of the Octahedron design world from
+EarthLike's surface in daylight, with the impostors hidden and drawn, and counts the pixels
+of the sky the impostors make darker. A file named `Impostors.ontop` in the client's `Storage` folder makes the
 plugin leave the impostors in step 5, for comparison.
 
 ## Grids (SE-382)

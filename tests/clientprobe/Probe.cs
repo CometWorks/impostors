@@ -35,6 +35,8 @@ namespace ImpostorsClientProbe;
 //   Spectrometry mod does, and on its first 2 km, into voxelray-result.txt, then the file goes.
 // - voxelcenter.txt ("storage name") writes the world position of that loaded voxel map's rock,
 //   the middle of its voxels, into voxelcenter-result.txt, then the file goes.
+// - sun.txt ("x y z") holds the direction to the sun there, so a test steps the time of day
+//   without waiting for it. The world needs sun rotation off, or the game turns it back.
 // - exposure.txt ("luminance") turns the eye adaptation off and exposes every frame for that
 //   constant scene luminance (the game's ConstantLuminance); without the file it goes back.
 public class Probe : IPlugin
@@ -42,6 +44,7 @@ public class Probe : IPlugin
     private int tick;
     private float? original;
     private (bool Adapt, float Luminance)? exposure;
+    private Vector3? sun;
 
     public void Init(object gameInstance)
     {
@@ -62,8 +65,13 @@ public class Probe : IPlugin
         CameraPath.Update(++tick);
         CharacterView.Update(tick);
         ShadowObservation.Update(tick);
+        // The gameplay screen sends it to the renderer every frame, the mod reads it too
+        if (sun != null)
+            MySector.SunProperties.SunDirectionNormalized = sun.Value;
         if (tick % 30 != 0)
             return;
+
+        Sun();
 
         BillboardStress.Read();
         BillboardCheck.Write();
@@ -95,6 +103,22 @@ public class Probe : IPlugin
             camera.FieldOfView = original.Value;
             original = null;
         }
+    }
+
+    private void Sun()
+    {
+        var file = Path.Combine(MyFileSystem.UserDataPath, "sun.txt");
+        if (!File.Exists(file))
+        {
+            sun = null;
+            return;
+        }
+        var words = File.ReadAllText(file)
+            .Split((char[])null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(w => float.Parse(w, CultureInfo.InvariantCulture))
+            .ToArray();
+        if (words.Length == 3)
+            sun = Vector3.Normalize(new Vector3(words[0], words[1], words[2]));
     }
 
     // The gameplay screen sends the wrapper's settings to the renderer every frame
