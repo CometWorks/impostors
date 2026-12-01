@@ -25,7 +25,8 @@ namespace ImpostorsClientProbe;
 // - billboards.txt ("postpp N ldr M pulse T") draws N PostPP and M LDR billboards per frame,
 //   on for T ticks and off for T, always with T = 0. billboard-stats.txt then says every
 //   second what the game drew of the frames' billboards, see BillboardCheck.
-// - camera.txt ("x y z yaw pitch yawrate vx vy vz") flies the spectator camera, see CameraPath.
+// - camera.txt ("x y z yaw pitch yawrate vx vy vz [fx fy fz ux uy uz]") flies the spectator
+//   camera, see CameraPath.
 // - look.txt ("x y z yaw pitch") holds the character there, looking that way in first person
 //   with the HUD hidden, see CharacterView.
 // - vcut.txt ("id offset radius") cuts a sphere out of a voxel map offline, like the server
@@ -369,7 +370,8 @@ public static class BillboardCheck
 
 // Flies the spectator camera on a path given by camera.txt, set again every tick: from x y z
 // (meters) at velocity vx vy vz (m/s), looking at yaw and pitch (degrees, yaw 0 along -Z,
-// 90 along +X, pitch up) and turning at yawrate (degrees per second). A changed file starts
+// 90 along +X, pitch up) and turning at yawrate (degrees per second). Six more values, a
+// forward and an up vector, look that way instead, rolled to that up. A changed file starts
 // the path again; without the file the camera goes back to the controlled entity.
 public static class CameraPath
 {
@@ -396,11 +398,18 @@ public static class CameraPath
             -Math.Cos(pitch) * Math.Cos(yaw)
         );
 
+        var up = Vector3D.Up;
+        if (values[9] != 0 || values[10] != 0 || values[11] != 0)
+        {
+            forward = Vector3D.Normalize(new Vector3D(values[9], values[10], values[11]));
+            up = Vector3D.Normalize(new Vector3D(values[12], values[13], values[14]));
+        }
+
         if (MySession.Static.CameraController != MySpectatorCameraController.Static)
             MySession.Static.SetCameraController(MyCameraControllerEnum.Spectator, null, position);
         MySpectator.Static.SpectatorCameraMovement = MySpectatorCameraMovementEnum.UserControlled;
         MySpectator.Static.Position = position;
-        MySpectator.Static.SetTarget(position + forward, Vector3D.Up);
+        MySpectator.Static.SetTarget(position + forward, up);
     }
 
     private static void Read(int tick)
@@ -422,8 +431,8 @@ public static class CameraPath
             return;
         }
         var words = text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-        values = new double[9];
-        for (var i = 0; i < 9 && i < words.Length; i++)
+        values = new double[15];
+        for (var i = 0; i < 15 && i < words.Length; i++)
             values[i] = double.Parse(words[i], CultureInfo.InvariantCulture);
     }
 }
