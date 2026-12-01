@@ -113,13 +113,13 @@ def camera_line(eye, forward) -> str:
     return f"{eye[0]:.1f} {eye[1]:.1f} {eye[2]:.1f} {yaw:.4f} {pitch:.4f} 0 0 0 0"
 
 
-def prepare(world: Path) -> list[int]:
+def prepare(world: Path, view_distance: int = 15000, sun=None) -> list[int]:
     if world.exists():
         shutil.rmtree(world)
     shutil.copytree(SAVE, world, ignore=shutil.ignore_patterns("Backup"))
-    set_world(world, 15000)
+    set_world(world, view_distance)
     _, up, north = frame()
-    s = direction(up, north, SUN_ELEVATION, SUN_AZIMUTH)
+    s = direction(up, north, SUN_ELEVATION, SUN_AZIMUTH) if sun is None else sun
     vector = f'x="{s[0]}" y="{s[1]}" z="{s[2]}"'
     ids = []
     for name in ("Sandbox.sbc", "Sandbox_config.sbc"):

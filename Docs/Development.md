@@ -59,6 +59,10 @@ the whitelist, loading the mod in the game does.
 - `tests/atmosphere_views.py` looks at the asteroid ring of the Octahedron design world from
   the EarthLike planet's surface in daylight, offline with the client plugin, and checks that
   the impostors don't darken the sky they cover (SE-2139). See its docstring.
+- `tests/atmosphere_dawn.py` looks at the same ring from the same spot over a sunrise: the
+  client test probe's `sun.txt` steps the Sun from night to day, and each step is shot with
+  the impostors hidden and drawn, or with the real asteroids at a long view distance. Its
+  `sheet` command puts runs side by side. See its docstring.
 - `tests/streaming.py` checks the hand-over when the player arrives fast: it jumps from 5 km
   to next to the station, a safe zone and an asteroid, deep into the replication cube, and
   checks that the impostor stays and is drawn until the real entity draws, at the full
