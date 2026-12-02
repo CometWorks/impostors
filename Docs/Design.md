@@ -1048,8 +1048,9 @@ gap without creating entities:
   point is too far for any asteroid in it to beat the smallest of those, the pass stops. In
   the Empty World (density 0.35, cells of 18.4 km) that was 4800 cells around a player,
   generated in 220 ms in all, where the 1024 m asteroids could be seen out to 450 km. A pass
-  generates cells for at most 200 ms and hands over what it has; the next one goes on, and
-  then takes about 9 ms. Cells stay in memory while a pass needs them, and 30 passes after.
+  generates cells for at most 200 ms and hands over what it has; the next one goes on. Once
+  the cells are there a pass takes about 4 ms. Cells stay in memory while a pass needs them,
+  and 30 passes after.
 - Picks: like replicated asteroids, the client already has the real one within its view
   distance of the replication center (less `ReplicationMargin`), so the server holds an
   impostor there only while the client's asteroid streams in. The client hides it once it
