@@ -28,6 +28,7 @@ public class PluginConfig : IPluginConfig
     private bool asteroids = true;
     private bool asteroidOcclusion = true;
     private bool asteroidSmoothNormals = true;
+    private bool proceduralAsteroids = true;
     private bool safeZones = true;
     private bool safeZoneLowerLevel;
     private int minBlocks = 8;
@@ -81,6 +82,12 @@ public class PluginConfig : IPluginConfig
     {
         get => asteroidSmoothNormals;
         set => SetValue(ref asteroidSmoothNormals, value);
+    }
+
+    public bool ProceduralAsteroids
+    {
+        get => proceduralAsteroids;
+        set => SetValue(ref proceduralAsteroids, value);
     }
 
     public bool SafeZones

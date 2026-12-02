@@ -21,6 +21,10 @@ public interface IPluginConfig : INotifyPropertyChanged
     // the impostor's cells and the coarse levels look blocky
     bool AsteroidSmoothNormals { get; set; }
 
+    // Procedural asteroids nobody edited get impostors beyond the view distance, built from
+    // their seeds
+    bool ProceduralAsteroids { get; set; }
+
     // Sends impostors of enabled safe zones
     bool SafeZones { get; set; }
 

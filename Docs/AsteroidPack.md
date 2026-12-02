@@ -26,9 +26,9 @@ Offline and on a lobby host the client plugin runs the same service for the loca
 so the pack works there the same way: with the pack mod in the world, the asteroids come from
 the pack instead of being built, and the hashes are saved with the offline world.
 
-It pays off on worlds with many saved asteroids, like an asteroid ring. Asteroids that
-nobody edited and that the world doesn't save get no impostors anyway (see
-[Asteroids](Asteroids.md)), so they need no pack.
+It pays off on worlds with many saved asteroids, like an asteroid ring. Procedural
+asteroids nobody edited are not in a pack: the server builds their impostors from the
+world's seed (see [Asteroids](Asteroids.md#what-gets-one)) and its shape cache keeps them.
 
 ## Making one
 

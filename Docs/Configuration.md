@@ -11,6 +11,7 @@ The file is read only when the server starts, so changes take effect after a res
 | `Asteroids` | true | Impostors of asteroids, see [Asteroids](Asteroids.md) |
 | `AsteroidOcclusion` | true | Darkens pits and crevices of asteroid impostors, doubles their build time |
 | `AsteroidSmoothNormals` | true | Shades asteroid impostors along the rock's surface; off, along their cells, which makes the coarse levels look like lit blocks |
+| `ProceduralAsteroids` | true | Procedural asteroids nobody edited get impostors beyond the view distance, built from the world's seed, see [Asteroids](Asteroids.md#what-gets-one) |
 | `SafeZones` | true | Impostors of enabled safe zones, see [Safe zones](SafeZones.md) |
 | `SafeZoneLowerLevel` | false | Grids and asteroids inside a safe zone get one level of detail lower, see [Safe zones](SafeZones.md#grids-and-asteroids-inside-a-zone) |
 | `MinBlocks` | 8 | Grid groups with fewer blocks are not shown |
