@@ -39,6 +39,8 @@ namespace ImpostorsClientProbe;
 //   without waiting for it. The world needs sun rotation off, or the game turns it back.
 // - exposure.txt ("luminance") turns the eye adaptation off and exposes every frame for that
 //   constant scene luminance (the game's ConstantLuminance); without the file it goes back.
+// - frames.txt ("label") records update and render frame times into frames-<label>.txt, see
+//   FrameTimes.
 public class Probe : IPlugin
 {
     private int tick;
@@ -58,11 +60,19 @@ public class Probe : IPlugin
                 priority = Priority.Last,
             }
         );
+        new Harmony("ImpostorsClientProbe").Patch(
+            AccessTools.DeclaredMethod(
+                AccessTools.TypeByName("VRageRender.ExternalApp.MyRenderThread"),
+                "RenderFrame"
+            ),
+            prefix: new HarmonyMethod(typeof(FrameTimes), nameof(FrameTimes.RenderPrefix))
+        );
     }
 
     public void Update()
     {
-        CameraPath.Update(++tick);
+        FrameTimes.Update(++tick);
+        CameraPath.Update(tick);
         CharacterView.Update(tick);
         ShadowObservation.Update(tick);
         // The gameplay screen sends it to the renderer every frame, the mod reads it too

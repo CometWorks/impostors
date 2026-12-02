@@ -1023,6 +1023,62 @@ Quads of a 512 m asteroid without occlusion: 6, 38, 192, 513, 3635 and 14858 for
 to 64, 10 bytes each, about 3% more with occlusion. Asteroids are much more detailed than box-like grids, so they take most of the quad
 budget when large on screen.
 
+## Procedural asteroids (SE-2173)
+
+`VoxelSource` skips the procedural asteroids nobody edited: every client generates those within
+its view distance (`MyProceduralWorldGenerator.TrackEntity` tracks the character with that
+radius) and draws them. Beyond it they exist on no machine, not even the server, which
+generates them only around its players too. On a world of procedural asteroids, the usual
+one, nothing showed between the view distance and `MaxDistance`. `ProceduralSource` fills that
+gap without creating entities:
+
+- Seeds: a copy of the game's `MyProceduralAsteroidCellGenerator`, made under the world's seed
+  so its density function is the game's, with the game module's density functions copied in
+  before each pass (a planet adds one that clears the asteroids around it). Its
+  `GenerateProceduralCell` gives a cell's seeds the way the game's does, on a background
+  thread: the copy has its own scratch list, which the game's isn't safe to share. A seed
+  becomes the asteroid's entity id (`GetAsteroidEntityId` of its storage name), its storage
+  size and its box, all as `GenerateObjects` would place it. Seeds in the generator's
+  existing seeds (asteroids deleted from the world) are left out, and so is an id that
+  `VoxelSource` has: an edited asteroid is saved and real.
+- A pass a second, one at a time: per viewer, the cells nearest first, out to where the
+  largest asteroid the generator makes (1024 m) is `MinPixels` across, or `MaxDistance`. Every
+  seed within the view distance goes in, so its impostor stays until the client draws the
+  real one; beyond that the `MaxImpostorsPerPlayer` largest on screen. Once a cell's nearest
+  point is too far for any asteroid in it to beat the smallest of those, the pass stops. In
+  the Empty World (density 0.35, cells of 18.4 km) that was 4800 cells around a player,
+  generated in 220 ms in all, where the 1024 m asteroids could be seen out to 450 km. A pass
+  generates cells for at most 200 ms and hands over what it has; the next one goes on. Once
+  the cells are there a pass takes about 4 ms. Cells stay in memory while a pass needs them,
+  and 30 passes after.
+- Picks: like replicated asteroids, the client already has the real one within its view
+  distance of the replication center (less `ReplicationMargin`), so the server holds an
+  impostor there only while the client's asteroid streams in. The client hides it once it
+  draws, as it does for any asteroid.
+- Build: on a build thread, `MyCompositeShapeProvider.CreateAsteroidShape` under the seed the
+  game generates it with (`GetObjectIdSeed`), in a `MyOctreeStorage` of its size. The storage
+  is read like a real asteroid's (see "Asteroids"). The content hash is the seed's: the
+  asteroid settings, the generator version, the seed, the size, the finest level and the
+  game version, so a cache hit reads no voxels. The shape cache keeps them by entity id like
+  the others.
+- Finest level: level 64 is about 90% of an asteroid's build (84 of 89 ms CPU for a 1024 m
+  one) and of its bytes, and far asteroids never show it. With it, 4000 asteroids took 552 MB
+  of the shape cache and 41 ms CPU each (median). So it is built only for an asteroid wanted
+  at more than 16 cells across at the last picks (40 pixels: a 1024 m asteroid within about
+  34 km, or one zoomed in on); the others stop at level 32 (`ImpostorEntry.Capped`). When a
+  pick wants level 64 of a capped one (`Finer`), it is built again within 5 seconds, like a
+  missing shape, with all levels. That took the 4000 to 130 MB and 16 ms CPU each.
+- Building order: missing shapes go by their largest diameter on any player's screen at the
+  last picks (`ImpostorEntry.Pixels`), then by radius, so near ones come before far ones of
+  the same size. That holds for grids and saved asteroids too.
+- Never in the asteroid pack, never built for every entry on a cluster node (`BuildAll`), as
+  every node can build them for its own players.
+- Self-check: once the game generated a picked asteroid within a player's view distance, its
+  box is compared to the seed's. The minute's log line counts both: `Procedural asteroids in
+  the last minute: ... N placed as the game placed them, 0 not`. It caught the half voxel
+  `MyVoxelBase.InitVoxelMap` moves every voxel map by (`OffsetVoxelMapByHalfVoxel`).
+- A generator that rotates asteroids (`RotateAsteroids`, none of the game's) gets none.
+
 ## Safe zones (SE-660)
 
 `SafeZoneSource`: one impostor per enabled safe zone, so players see from afar where the
@@ -1143,6 +1199,7 @@ one message under the SDK's 64 KiB payload limit.
 |---|---|
 | Server game thread | one scan per second; a build's snapshot copies every cube of the group, 2 ms of snapshots per tick |
 | Server background | a quarter of the cores at a time (2 to 4), half the cores while writing the asteroid pack |
+| Server, procedural asteroids | a pass a second on a background thread, generating seed cells for at most 200 ms; their builds share the build slots |
 | Server, new grid groups | `NewGridBuildsPerMinute` (30) first builds per minute of groups found after the world loaded, the largest first; the pieces of a ship shot apart don't all build at once (SE-1412) |
 | Network per player | `ShapeBytesPerSecond` (32 KB/s) for shapes, about 74 bytes per moving impostor per second |
 | Client | `MaxQuadsPerFrame` quads per frame (16384) |

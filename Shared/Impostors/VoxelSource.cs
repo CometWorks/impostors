@@ -328,7 +328,7 @@ public sealed class VoxelSource : ImpostorSource, IDisposable
     }
 
     // Colors by voxel material index, looked up on the game thread
-    private static Vector3I[] MaterialColors()
+    internal static Vector3I[] MaterialColors()
     {
         var colors = new Vector3I[256];
         for (var i = 0; i < colors.Length; i++)
@@ -380,19 +380,27 @@ public sealed class VoxelSource : ImpostorSource, IDisposable
         };
     }
 
-    private static byte[][] Build(
+    // Background thread. With reuse the voxels read are hashed and the same voxels take the
+    // shapes built before; without it the caller hashed what decides the voxels already. Levels
+    // finer than maxLod are left out.
+    internal static byte[][] Build(
         ShapeBuild build,
         IMyStorage storage,
         Vector3I size,
         Vector3 corner,
         Vector3I[] colors,
         bool occluded,
-        bool smooth
+        bool smooth,
+        bool reuse = true,
+        int maxLod = 64
     )
     {
         // The voxels of every level first: they are what the shapes are built from, and the
         // same voxels reuse the shapes built before
-        var levels = VoxelShapes.Levels(size);
+        var levels = VoxelShapes
+            .Levels(size)
+            .Where(l => ImpostorEntry.Lods[l.index] <= maxLod)
+            .ToList();
         var contents = new byte[levels.Count][];
         var materials = new byte[levels.Count][];
         var input = InputHash.Start((byte)ImpostorKind.Voxel);
@@ -429,12 +437,18 @@ public sealed class VoxelSource : ImpostorSource, IDisposable
                 contents[k] = read[MyStorageDataTypeEnum.Content];
                 materials[k] = read[MyStorageDataTypeEnum.Material];
             }
-            input.Add(contents[k], linear);
-            input.Add(materials[k], linear);
+            if (reuse)
+            {
+                input.Add(contents[k], linear);
+                input.Add(materials[k], linear);
+            }
         }
-        var reused = build.Reuse(input);
-        if (reused != null)
-            return reused;
+        if (reuse)
+        {
+            var reused = build.Reuse(input);
+            if (reused != null)
+                return reused;
+        }
 
         return VoxelShapes.Build(
             size,

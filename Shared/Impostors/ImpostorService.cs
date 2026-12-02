@@ -62,6 +62,7 @@ public sealed class ImpostorService : IDisposable
     private readonly GridPack grids;
     private readonly AsteroidPack asteroidPack;
     private GridPackWriter gridWriter;
+    private ProceduralSource procedural;
 
     // Players told to restart the game for a mod or pack that differs from ours (SE-1826)
     private readonly HashSet<ulong> warned = new();
@@ -238,6 +239,19 @@ public sealed class ImpostorService : IDisposable
                         ? "The asteroid pack is from before AsteroidSmoothNormals, it matches only with that off: write it again"
                         : "The asteroid pack was built with other asteroid settings (AsteroidOcclusion, AsteroidSmoothNormals or the ore colors), its asteroids get built: write it again"
                 );
+            if (config.ProceduralAsteroids && !config.WriteAsteroidPack)
+            {
+                // It reaches into the game's generator: a game update may have changed that
+                try
+                {
+                    procedural = new ProceduralSource(config, log, voxels);
+                    sources.Add(procedural);
+                }
+                catch (Exception e)
+                {
+                    log.Warning(e, "Procedural asteroids get no impostors");
+                }
+            }
         }
         if (config.SafeZones)
             sources.Add(new SafeZoneSource());
@@ -384,6 +398,11 @@ public sealed class ImpostorService : IDisposable
             return;
         }
 
+        if (procedural != null)
+        {
+            procedural.Eyes.Clear();
+            procedural.Eyes.AddRange(viewers.Values.Select(v => v.Eye));
+        }
         registry.BeginScan();
         foreach (var source in sources)
         {
@@ -395,12 +414,14 @@ public sealed class ImpostorService : IDisposable
         {
             // Cluster nodes build every local entry, players on other nodes may need it. Safe
             // zones are always built, the stricter cut-off near them needs their shapes.
+            // Procedural asteroids are the viewers' alone: every node can build them.
             entry.Wanted =
-                BuildAll && !entry.Source.Remote
+                BuildAll && !entry.Source.Remote && !entry.Source.Procedural
                 || entry.Kind == ImpostorKind.SafeZone
-                || WritingPack && entry.Kind == ImpostorKind.Voxel
+                || WritingPack && entry.Kind == ImpostorKind.Voxel && !entry.Source.Procedural
                 || gridWriter is { BuildGrids: true } && entry.Kind == ImpostorKind.Grid;
             entry.Viewed = false;
+            entry.Pixels = 0;
         }
 
         foreach (var steamId in viewers.Keys.ToList())
@@ -442,6 +463,10 @@ public sealed class ImpostorService : IDisposable
                 );
             buildTicks = 0;
             maxBuildTicks = 0;
+
+            var stats = procedural?.TakeStats();
+            if (stats != null)
+                log.Info(stats);
         }
     }
 
@@ -474,7 +499,9 @@ public sealed class ImpostorService : IDisposable
     private void TryWritePack()
     {
         var asteroids = registry
-            .Entries.Where(e => e.Kind == ImpostorKind.Voxel && !e.Source.Remote)
+            .Entries.Where(e =>
+                e.Kind == ImpostorKind.Voxel && !e.Source.Remote && !e.Source.Procedural
+            )
             .ToList();
         var done = asteroids.Count(e => e.Shapes != null && e.Input != 0 && !e.Building);
         if (tick % 600 == 0)
@@ -896,6 +923,13 @@ public sealed class ImpostorService : IDisposable
         );
         var voxelReplicated = new BoundingBoxD(center.Value - voxelHalf, center.Value + voxelHalf);
 
+        // The client generates the procedural asteroids within its view distance itself
+        // (MyProceduralWorldGenerator.TrackEntity)
+        var generated = new BoundingSphereD(
+            center.Value,
+            Math.Max(0, settings.ViewDistance - config.ReplicationMargin)
+        );
+
         var zones = registry.Entries.Select(ZoneVolume.Of).Where(z => z.HasValue).ToList();
 
         // Pixels on a default screen, and how many times larger the player's view shows them
@@ -924,6 +958,10 @@ public sealed class ImpostorService : IDisposable
                     continue;
                 entry.Wanted = true;
                 entry.Viewed = true;
+                entry.Pixels = Math.Max(
+                    entry.Pixels,
+                    2 * radius / Math.Max(distance, 1) * PixelsPerRadian
+                );
                 if (entry.Shapes != null && Built(entry) > 0 && !HasAll(viewer, entry))
                     notices.Add(entry);
                 continue;
@@ -948,10 +986,12 @@ public sealed class ImpostorService : IDisposable
                     continue;
             }
             else if (
-                !entry.Source.Remote
-                && entry.WorldAabb.Intersects(
-                    entry.Kind == ImpostorKind.Voxel ? voxelReplicated : replicated
-                )
+                entry.Source.Procedural
+                    ? entry.WorldAabb.Intersects(generated)
+                    : !entry.Source.Remote
+                        && entry.WorldAabb.Intersects(
+                            entry.Kind == ImpostorKind.Voxel ? voxelReplicated : replicated
+                        )
             )
             {
                 if (
@@ -1023,9 +1063,10 @@ public sealed class ImpostorService : IDisposable
         var fit = FitLevels(viewer, shown, zones, held);
         for (var i = 0; i < shown.Count; i++)
         {
-            var (entry, _, _, distance) = shown[i];
+            var (entry, pixels, zoom, distance) = shown[i];
             entry.Wanted = true;
             entry.Viewed = true;
+            entry.Pixels = Math.Max(entry.Pixels, 2 * pixels * zoom);
             viewer.Sent.TryGetValue(entry.Id, out var sent);
 
             // Held in the replication cube while the real entity streams in: the player is
@@ -1038,6 +1079,8 @@ public sealed class ImpostorService : IDisposable
                 continue;
 
             var (index, picked, tint) = fit[i];
+            if (entry.Capped && !entry.Building && ImpostorEntry.Lods[index] < picked)
+                entry.Finer = true;
             if (isHeld && sent.Version == entry.Version)
                 index = Math.Max(index, entry.ShapeIndex(sent.Lod));
             // A new impostor gets a level the client has, or a small one while the player is
