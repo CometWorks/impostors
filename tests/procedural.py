@@ -13,7 +13,7 @@ player:
 
     off    ProceduralAsteroids false: the frame times without the feature
     cold   on with empty shape caches: every asteroid is built while the player plays
-    warm   on again with the caches of cold: the same impostors, nothing to build
+    warm   on again with the caches of the last cold: the same impostors, nothing to build
 
 The client runs without the renderer's debug stats (4000 lines a second would be in the
 frame times); the counts come from the service's log: when each asteroid was built or taken
@@ -128,19 +128,18 @@ def frames(label: str) -> dict:
 
 
 def stamp(line: str) -> float:
-    """Seconds of a game log line's time stamp; only differences within a run are used"""
+    """Epoch seconds of a game log line's local time stamp"""
     return datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f").timestamp()
 
 
-def log_numbers(text: str, started: str) -> dict:
+def log_numbers(text: str, start: float) -> dict:
     lines = text.splitlines()
-    start = next((stamp(l) for l in lines if started in l), None)
     built = [l for l in lines if "Impostor build: " in l and "procedural=" in l]
     cached = [
         l for l in lines if "Impostor from the cache: " in l and "procedural=" in l
     ]
     cpu = sorted(float(re.search(r" cpu=([\d.]+)", l).group(1)) for l in built)
-    ready = sorted(stamp(l) - start for l in built + cached) if start else []
+    ready = sorted(max(0.0, stamp(l) - start) for l in built + cached)
     shown = re.findall(
         r"Impostors of player \d+ in the last minute: [^\n]* (\d+) shown", text
     )
@@ -149,7 +148,7 @@ def log_numbers(text: str, started: str) -> dict:
         "built": len(built),
         "cached": len(cached),
         "build_cpu_ms": cpu,
-        # Seconds from when the service served the player until the n-th was ready
+        # Seconds from when the player was at HOME until the n-th was ready
         "ready_s": {
             n: round(ready[n - 1], 1)
             for n in (100, 1000, 2000, 4000)
@@ -192,7 +191,7 @@ def run_phase(phase: str) -> dict:
     config = rig.plugin_config(ProceduralAsteroids=phase != "off")
     CLIENT.appdata.mkdir(parents=True, exist_ok=True)
     (CLIENT.appdata / "Impostors.cfg").write_text(config, encoding="utf-8")
-    if phase in ("off", "cold"):
+    if phase == "cold":
         rig.clear_cache(CLIENT.appdata)
         for f in CLIENT.mod_storage.glob("cache-*"):
             f.unlink()
@@ -203,7 +202,7 @@ def run_phase(phase: str) -> dict:
         SERVER.prepare([CLIENT.steam_id])
         prepare_world()
         SERVER.write_plugin_config(config)
-        if phase in ("off", "cold"):
+        if phase == "cold":
             rig.clear_cache(SERVER.data)
         SERVER.start()
         CLIENT.launch(SERVER.port)
@@ -230,6 +229,7 @@ def run_phase(phase: str) -> dict:
         local.wait(lambda: started in log(), 180, 2)
 
         (CLIENT.appdata / "frames.txt").write_text(phase)
+        start = time.time()
         time.sleep(DURATION)
         result = {"frames": frames(phase)}
         (CLIENT.appdata / "frames.txt").unlink(missing_ok=True)
@@ -245,7 +245,7 @@ def run_phase(phase: str) -> dict:
         local.wait(
             lambda: log().count("Impostor shapes in the last minute") > minutes, 70, 2
         )
-        result.update(log_numbers(log(), started))
+        result.update(log_numbers(log(), start))
         result["rss_gib"] = rss_gib()
         return result
     finally:
