@@ -311,6 +311,9 @@ namespace Impostors
         // Stats: asteroid quads drawn with the pattern last frame, and the billboards they took
         private int detailQuads;
         private int detailPieces;
+
+        // Stats: impostors picked for the frame whose drawing stopped at the budget (SE-2465)
+        private int cut;
         private int lastDetailQuads;
         private int lastDetailPieces;
 
@@ -1182,6 +1185,8 @@ namespace Impostors
                     + overBudget
                     + " coarser="
                     + coarser
+                    + " cut="
+                    + cut
                     + " noshape="
                     + NoShape()
                     + " waiting="
@@ -1320,6 +1325,10 @@ namespace Impostors
                         + (visible.Contains(impostor) ? 1 : 0)
                         + " occluded="
                         + (impostor.Occluded ? 1 : 0)
+                        + " cut="
+                        + (impostor.Cut ? 1 : 0)
+                        + " detail="
+                        + (impostor.Detail ? 1 : 0)
                         + " early="
                         + (impostor.Early ? 1 : 0)
                         + " firstshape="
@@ -1864,7 +1873,7 @@ namespace Impostors
                 budget = MathHelper.Clamp(frameBudget, 0, maxQuads);
 
             // One over the budget is drawn at a coarser level we have, or left out, which leaves
-            // room for smaller ones behind it
+            // room for smaller ones behind it. One quad each: the surface pattern comes after.
             var quads = 0;
             var count = 0;
             coarser = 0;
@@ -1872,7 +1881,7 @@ namespace Impostors
             {
                 var impostor = visible[i];
                 impostor.Drawn = impostor.Shape;
-                var cost = Cost(impostor, impostor.Shape, eye);
+                var cost = Cost(impostor, impostor.Shape, eye, false);
                 if (quads + cost > budget)
                 {
                     cost = Coarser(impostor, budget - quads, eye);
@@ -1885,6 +1894,24 @@ namespace Impostors
                 }
                 quads += cost;
                 visible[count++] = impostor;
+            }
+
+            // The surface pattern for the largest on screen while its pieces fit into the room
+            // left. The rest of the picked are drawn plain, none of them is dropped for a pattern.
+            // Taken from the pick's room, the pattern left the nearest without a draw (SE-2465).
+            for (var i = 0; i < count; i++)
+            {
+                var impostor = visible[i];
+                impostor.Detail = false;
+                if (detailTile <= 0 || impostor.State.Kind != ImpostorKind.Voxel)
+                    continue;
+                var extra =
+                    Cost(impostor, impostor.Drawn, eye, true)
+                    - Cost(impostor, impostor.Drawn, eye, false);
+                if (quads + extra > budget)
+                    continue;
+                quads += extra;
+                impostor.Detail = true;
             }
 
             var sun = MyVisualScriptLogicProvider.GetSunDirection();
@@ -1910,6 +1937,9 @@ namespace Impostors
             parts.Sort((a, b) => b.Distance.CompareTo(a.Distance));
 
             drawnQuads = 0;
+            cut = 0;
+            for (var i = 0; i < count; i++)
+                visible[i].Cut = false;
             detailFrame = (detailFrame + 1) % detailPool.Length;
             detailUsed = 0;
             lastDetailQuads = detailQuads;
@@ -2051,7 +2081,11 @@ namespace Impostors
             foreach (var q in ZoneQuads(impostor, eye))
             {
                 if (drawnQuads >= budget)
+                {
+                    cut++;
+                    impostor.Cut = true;
                     return;
+                }
                 var center =
                     position + Vector3D.TransformNormal(q.Center * zone.HalfExtents, rotation);
                 var normal = Vector3D.TransformNormal(q.Normal, rotation);
@@ -2116,7 +2150,7 @@ namespace Impostors
                 ClientShape stored;
                 if (!store.TryGet(impostor.State.Id, (byte)lod, shape.Version, out stored))
                     continue;
-                var cost = Cost(impostor, stored, eye);
+                var cost = Cost(impostor, stored, eye, false);
                 if (cost <= room)
                 {
                     impostor.Drawn = stored;
@@ -2126,7 +2160,9 @@ namespace Impostors
             return -1;
         }
 
-        private int Cost(ClientImpostor impostor, ClientShape shape, Vector3D eye)
+        // Billboards of the shape's quads facing the eye, with the surface pattern's pieces or
+        // one per quad
+        private int Cost(ClientImpostor impostor, ClientShape shape, Vector3D eye, bool detail)
         {
             if (shape.IsZone)
                 return ZoneQuads(impostor, eye).Length;
@@ -2134,13 +2170,81 @@ namespace Impostors
             Vector3D position;
             Matrix rotation;
             var view = LocalView(impostor, eye, out position, out rotation);
+            var counts = detail ? PieceCounts(impostor, shape) : shape.FaceCounts;
             var cost = 0;
             for (var f = 0; f < 6; f++)
             {
                 if (Vector3.Dot(ClientShape.Normals[f], view) < 0)
-                    cost += shape.FaceCounts[f];
+                    cost += counts[f];
             }
             return cost;
+        }
+
+        // The surface pattern's pieces per face, as DrawDetail draws them, cached on the shape
+        private int[] PieceCounts(ClientImpostor impostor, ClientShape shape)
+        {
+            var id = impostor.State.Id;
+            if (shape.PieceCounts == null || shape.PieceTile != detailTile || shape.PieceId != id)
+            {
+                var counts = new int[6];
+                for (var i = 0; i < shape.Count; i++)
+                {
+                    float a0,
+                        a1,
+                        b0,
+                        b1;
+                    DetailSpan(
+                        id,
+                        shape.Centers[i],
+                        shape.Faces[i],
+                        shape.HalfSizes[i],
+                        out a0,
+                        out a1,
+                        out b0,
+                        out b1
+                    );
+                    counts[shape.Faces[i]] += Tiles(a0, a1) * Tiles(b0, b1);
+                }
+                shape.PieceCounts = counts;
+                shape.PieceTile = detailTile;
+                shape.PieceId = id;
+            }
+            return shape.PieceCounts;
+        }
+
+        // The tiles of the detail texture a quad's span along one axis crosses, as DrawDetail
+        // walks them
+        private int Tiles(float from, float to)
+        {
+            var n = 0;
+            for (var t = (float)Math.Floor(from / detailTile); t * detailTile < to; t++)
+                n++;
+            return n;
+        }
+
+        // A quad's span along its face's U and V axes in the detail texture's frame, offset
+        // per asteroid by a hash of its id
+        private void DetailSpan(
+            long id,
+            Vector3 center,
+            byte face,
+            Vector2 half,
+            out float a0,
+            out float a1,
+            out float b0,
+            out float b1
+        )
+        {
+            int n,
+                u,
+                v;
+            Shape.Axes(face, out n, out u, out v);
+            var oa = Hash01(id, u) * detailTile;
+            var ob = Hash01(id, v) * detailTile;
+            a0 = center.GetDim(u) + oa - half.X;
+            a1 = center.GetDim(u) + oa + half.X;
+            b0 = center.GetDim(v) + ob - half.Y;
+            b1 = center.GetDim(v) + ob + half.Y;
         }
 
         // The direction from the camera to the impostor in its local frame, where it is and
@@ -2349,7 +2453,11 @@ namespace Impostors
                 if (!facing[face])
                     continue;
                 if (drawnQuads >= budget)
+                {
+                    cut++;
+                    impostor.Cut = true;
                     return;
+                }
 
                 var center = position + Vector3.TransformNormal(shape.Centers[i], rotation);
                 var normal = shape.Shading[i];
@@ -2365,7 +2473,7 @@ namespace Impostors
                     lit = Vector3.Lerp(lit, tint, ZoneTint);
                 var color = new Vector4(lit, 1f);
                 var half = shape.HalfSizes[i];
-                if (detailTile > 0 && voxel)
+                if (impostor.Detail)
                 {
                     // The pieces are billboards each: they count against the budget
                     var pieces = DrawDetail(
@@ -2416,10 +2524,11 @@ namespace Impostors
             // Offset per asteroid and axis, in tiles: a hash of the id
             var oa = Hash01(id, u) * tile;
             var ob = Hash01(id, v) * tile;
-            var a0 = center.GetDim(u) + oa - half.X;
-            var a1 = center.GetDim(u) + oa + half.X;
-            var b0 = center.GetDim(v) + ob - half.Y;
-            var b1 = center.GetDim(v) + ob + half.Y;
+            float a0,
+                a1,
+                b0,
+                b1;
+            DetailSpan(id, center, face, half, out a0, out a1, out b0, out b1);
             var axisU = ClientShape.Axis[u];
             var axisV = ClientShape.Axis[v];
             var plane = center - axisU * center.GetDim(u) - axisV * center.GetDim(v);

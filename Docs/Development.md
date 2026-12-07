@@ -63,6 +63,10 @@ the whitelist, loading the mod in the game does.
   client test probe's `sun.txt` steps the Sun from night to day, and each step is shot with
   the impostors hidden and drawn, or with the real asteroids at a long view distance. Its
   `sheet` command puts runs side by side. See its docstring.
+- `tests/near_cut.py` checks that the nearest asteroid impostors still draw when the ring of
+  the Octahedron design world fills the quad budget, offline with the client plugin: no
+  impostor may be cut at the budget, and the nearest ones on screen must be drawn (SE-2465).
+  See its docstring.
 - `tests/streaming.py` checks the hand-over when the player arrives fast: it jumps from 5 km
   to next to the station, a safe zone and an asteroid, deep into the replication cube, and
   checks that the impostor stays and is drawn until the real entity draws, at the full
