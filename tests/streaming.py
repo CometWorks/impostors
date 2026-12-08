@@ -13,6 +13,8 @@ with the number of failures.
     IMP_WITH_PLUGIN=1 ...      # the client also runs the client plugin, which tells
                                  the mod when an asteroid's meshes show
     IMP_ONLY=inside ...        # only the arrival inside the safe zone
+    IMP_ONLY=voxel-reload IMP_WITH_PLUGIN=1 ... # rebuild the asteroid clipmap on arrival
+    IMP_CAPTURE=1 ...          # save screenshots during the asteroid clipmap reload
 """
 
 from __future__ import annotations
@@ -32,11 +34,14 @@ import rig  # noqa: E402
 import scenario  # noqa: E402
 
 PLUGIN = os.environ.get("IMP_WITH_PLUGIN") == "1"
+ONLY = os.environ.get("IMP_ONLY")
+VOXEL_RELOAD = ONLY == "voxel-reload"
+CAPTURE = os.environ.get("IMP_CAPTURE") == "1"
 # The zone checks need the safe zone rule on, the other targets are outside of zones
 scenario.ZONE_LOWER = True
 if PLUGIN:
     # The world keeps the mod: the plugin's copy of the renderer stands down
-    CLIENT = scenario.CLIENT = rig.Client(1, "Alpha", plugin=True)
+    CLIENT = scenario.CLIENT = rig.Client(1, "Alpha", plugin=True, probe=VOXEL_RELOAD)
 
 # Each target: where the player waits far away (beyond the sync distance, outside the
 # replication cube), and where it arrives (inside the cube, next to the target)
@@ -103,6 +108,13 @@ def arrive(api, target, far, near, timeout=75.0, also=None):
     lod = shape_lod(impostors.get(target.entity_id))
     afar = impostors.get(also.entity_id) if also else None
 
+    reload_voxel = VOXEL_RELOAD and target is ROCK
+    if reload_voxel:
+        (CLIENT.appdata / "voxel-reloaded").unlink(missing_ok=True)
+        (CLIENT.appdata / "reload-voxel-render").write_text(str(ROCK.entity_id))
+    if reload_voxel and CAPTURE:
+        scenario.SHOTS.mkdir(parents=True, exist_ok=True)
+
     api.character_teleport(*near)
     start = time.monotonic()
     api.character_look_at(*point, tolerance=1)
@@ -113,7 +125,11 @@ def arrive(api, target, far, near, timeout=75.0, also=None):
         other = {"now": impostors.get(also.entity_id) if also else None}
         if not samples:
             other["afar"] = afar
-        samples.append((time.monotonic() - start, i, totals, other))
+        elapsed = time.monotonic() - start
+        samples.append((elapsed, i, totals, other))
+        if reload_voxel and CAPTURE:
+            shot = scenario.SHOTS / f"voxel-reload-{elapsed:05.2f}s.png"
+            shot.write_bytes(api.screenshot_bytes(ignore_sprites=True))
         if i is None:
             break
         time.sleep(0.5)
@@ -134,8 +150,9 @@ def ready_log(totals: dict, entity_id: int, after: int = 0):
 
 
 def run(api):
-    # IMP_ONLY=inside: only the arrival inside the zone
-    for target, far, near in TARGETS if os.environ.get("IMP_ONLY") != "inside" else ():
+    for target, far, near in TARGETS:
+        if ONLY == "inside" or (VOXEL_RELOAD and target is not ROCK):
+            continue
         lod, samples = arrive(api, target, far, near)
         if not samples:
             continue
@@ -178,7 +195,18 @@ def run(api):
         )
         if target is ROCK and PLUGIN:
             check("RockFar meshes reported by the client plugin", loaded, log)
-    inside_zone(api)
+        if VOXEL_RELOAD:
+            check(
+                "RockFar clipmap recreated",
+                (CLIENT.appdata / "voxel-reloaded").exists(),
+            )
+            check(
+                "RockFar uses mesh readiness after clipmap recreation",
+                loaded and ready - drawable < 60,
+                log,
+            )
+    if not VOXEL_RELOAD:
+        inside_zone(api)
     print("server:", command(api, "!iprobe stats"))
 
 
@@ -252,6 +280,8 @@ def inside_zone(api):
 
 
 def main():
+    if VOXEL_RELOAD and not PLUGIN:
+        sys.exit("IMP_ONLY=voxel-reload requires IMP_WITH_PLUGIN=1")
     try:
         api = scenario.start()
         run(api)

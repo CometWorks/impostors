@@ -71,7 +71,10 @@ the whitelist, loading the mod in the game does.
   to next to the station, a safe zone and an asteroid, deep into the replication cube, and
   checks that the impostor stays and is drawn until the real entity draws, at the full
   level for its new distance once the next pick has sent it, then hides and goes. `IMP_WITH_PLUGIN=1` also runs the client plugin, which tells
-  the mod when an asteroid's meshes show. See its docstring.
+  the mod when an asteroid's meshes show. With the plugin enabled, `IMP_ONLY=voxel-reload`
+  recreates the asteroid's clipmap under its original entity ID and checks that the
+  replacement's meshes end the handoff (SE-2528). `IMP_CAPTURE=1` saves screenshots of
+  that arrival. See the script's docstring.
 - `tests/arrival.py` arrives next to the stations of the "Octahedron - Seed 2" world, the
   way a Trade Lane drops a ship out of its tunnel: from 20 km out to 600 m from each
   station's safe zone. Until the real grids draw, the stand-ins must show the full level for

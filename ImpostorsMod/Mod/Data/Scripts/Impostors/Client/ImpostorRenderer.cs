@@ -152,7 +152,7 @@ namespace Impostors
         // it the impostor stays this long, ticks.
         public const long VoxelLoadedMessage = 4721300002;
         private const int VoxelReadyTicks = 300;
-        private readonly HashSet<long> loadedVoxels = new HashSet<long>();
+        private readonly Dictionary<long, uint> loadedVoxels = new Dictionary<long, uint>();
 
         // Re-sort a shape's quads when the view direction turned by about 3 degrees
         private const float ResortCosine = 0.9986f;
@@ -949,16 +949,27 @@ namespace Impostors
                 var id = impostor.State.Id;
                 if (id == 0)
                     continue;
-                if (!RealDrawable(id))
+                var renderId = DrawableRenderId(id);
+                var isVoxel = impostor.State.Kind == ImpostorKind.Voxel;
+                if (renderId == uint.MaxValue)
                 {
                     impostor.DrawableTick = -1;
                     loadedVoxels.Remove(id);
                 }
-                else if (impostor.DrawableTick < 0)
+                else if (
+                    impostor.DrawableTick < 0
+                    || (isVoxel && impostor.VoxelRenderId != renderId)
+                )
                     impostor.DrawableTick = tick;
+                if (isVoxel)
+                    impostor.VoxelRenderId = renderId;
+
+                uint loadedId;
+                var meshesLoaded =
+                    isVoxel && loadedVoxels.TryGetValue(id, out loadedId) && loadedId == renderId;
                 var wait =
-                    impostor.State.Kind != ImpostorKind.Voxel ? ReadyTicks
-                    : loadedVoxels.Contains(id) ? ReadyCheckTicks
+                    !isVoxel ? ReadyTicks
+                    : meshesLoaded ? ReadyCheckTicks
                     : VoxelReadyTicks;
                 var ready = impostor.DrawableTick >= 0 && tick - impostor.DrawableTick >= wait;
 
@@ -968,13 +979,7 @@ namespace Impostors
                     if (readyLog.Count == 8)
                         readyLog.RemoveAt(0);
                     readyLog.Add(
-                        id
-                            + ":"
-                            + impostor.DrawableTick
-                            + ":"
-                            + tick
-                            + ":"
-                            + (loadedVoxels.Contains(id) ? 1 : 0)
+                        id + ":" + impostor.DrawableTick + ":" + tick + ":" + (meshesLoaded ? 1 : 0)
                     );
                 }
                 impostor.Ready = ready;
@@ -1012,13 +1017,13 @@ namespace Impostors
         // The real entity is in the scene and has render objects: a streamed grid once its
         // render cells are built, a safe zone once its model is, an asteroid its clipmap. An
         // entity that only exists may still be loading on the creation thread.
-        private static bool RealDrawable(long id)
+        private static uint DrawableRenderId(long id)
         {
             var entity = MyAPIGateway.Entities.GetEntityById(id);
             if (entity == null || entity.Closed || !entity.InScene || entity.Render == null)
-                return false;
+                return uint.MaxValue;
             var ids = entity.Render.RenderObjectIDs;
-            return ids != null && ids.Length > 0 && ids[0] != uint.MaxValue;
+            return ids != null && ids.Length > 0 ? ids[0] : uint.MaxValue;
         }
 
         // "impostor" in the mode file draws the impostors instead of the real entities,
@@ -1365,8 +1370,12 @@ namespace Impostors
 
         private void OnVoxelLoaded(object message)
         {
-            if (message is long)
-                loadedVoxels.Add((long)message);
+            if (!(message is long))
+                return;
+            var id = (long)message;
+            var renderId = DrawableRenderId(id);
+            if (renderId != uint.MaxValue)
+                loadedVoxels[id] = renderId;
         }
 
         // Impostors the server sent no shape for yet
