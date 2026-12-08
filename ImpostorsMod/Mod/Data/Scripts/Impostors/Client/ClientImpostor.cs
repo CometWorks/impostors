@@ -126,6 +126,7 @@ namespace Impostors
         // The tick since which the real entity is in the scene with its render objects, -1
         // while it isn't
         public int DrawableTick = -1;
+        public uint VoxelRenderId = uint.MaxValue;
 
         // The real entity draws: the impostor is hidden
         public bool Ready;

@@ -250,9 +250,11 @@ replication cube instead of removed:
   clipmap's first meshing pass is done, then fades its cells in over a second. The mod can't
   see that pass, so it keeps an asteroid's impostor for 5 seconds. The client plugin
   subscribes to the clipmap's `Loaded` event and sends the asteroid's id to the renderer as
-  a mod message when the pass is done; the impostor then hides within 10 ticks. With a
-  subscriber the game shows that pass's cells at once instead of fading them in, as on its
-  load screen.
+  a mod message when the pass is done. The renderer ties that message to the current
+  render object. A replacement clipmap with the same asteroid ID has to finish its own
+  meshing pass. The impostor hides on the next readiness check after the message when
+  the render object has been drawable for at least 10 ticks. With a subscriber the game
+  shows that pass's cells at once instead of fading them in, as on its load screen.
 - The server removes a held impostor once the client reported it ready, or after 60 s.
 
 A grid group's impostor waits for the group's largest grid only; its subgrids stream on

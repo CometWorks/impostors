@@ -64,6 +64,7 @@ public class Probe : IPlugin
     {
         CameraPath.Update(++tick);
         CharacterView.Update(tick);
+        VoxelReload.Update(tick);
         ShadowObservation.Update(tick);
         // The gameplay screen sends it to the renderer every frame, the mod reads it too
         if (sun != null)
