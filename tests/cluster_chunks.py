@@ -3,12 +3,13 @@ Test/): a Gateway (gateway-rs), the World Authority and two nodes, all with the 
 plugin, and one headless Direct Transport client with only the Impostors mod, cold caches on
 both sides.
 
-The world is the cluster's Cluster-Simple with asteroids 4.5 km around the spawn, near enough for
-their finest levels (about 150 KB each), and a small static pad next to the player. Once the
-player is in, the client places small cargo containers on the pad one after another while the asteroids'
-shapes arrive, and times each from the request to the block showing on the client: the
-reliable game traffic the shapes share the connection with. After all of them came, it places
-as many again for the baseline.
+The world is the cluster's Cluster-Simple with a field 30 km from the spawn: asteroids 4.5 km
+around it, near enough for their finest levels (about 150 KB each), and a small static pad. The
+field's impostors show only once the player is there (MaxDistance, ViewDistance), so the client
+teleports onto the pad and gets all the shapes at once. While they arrive it places small cargo
+containers on the pad one after another, and times each from the request to the block showing on
+the client: the reliable game traffic the shapes share the connection with. After all of them
+came, it places IMP_PLACE more for the baseline.
 
     IMP_CHUNKS     ChunkBytesPerSecond on every process, 32768 by default; 0 sends every shape
                    reliably, as before SE-2527

@@ -104,7 +104,8 @@ namespace Impostors
         // in it. Older servers ignore the message, older clients don't send it.
         public const byte GridPack = 9;
 
-        // Server to client, unreliable: long id, int version, byte level, ushort index, then
+        // Server to client, unreliable: int hash of the rest of the message, long id, int
+        // version, byte level, ushort index, then
         // that part of the shape, Chunks.PayloadBytes of it but the last (see Chunks). Paced
         // per player at ChunkBytesPerSecond.
         public const byte ShapeChunk = 10;
