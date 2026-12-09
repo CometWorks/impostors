@@ -34,7 +34,9 @@ async def splice(a_reader, a_writer, b_reader, b_writer) -> None:
     await asyncio.gather(pipe(a_reader, b_writer), pipe(b_reader, a_writer))
 
 
-async def proxy_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def proxy_client(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> None:
     try:
         head = await reader.readuntil(b"\r\n\r\n")
         method, target, _ = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ", 2)
@@ -44,7 +46,9 @@ async def proxy_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
             writer.close()
             return
         host, port = target.rsplit(":", 1)
-        up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(host, int(port)), 30)
+        up_reader, up_writer = await asyncio.wait_for(
+            asyncio.open_connection(host, int(port)), 30
+        )
     except Exception as error:
         writer.write(f"HTTP/1.1 502 {type(error).__name__}\r\n\r\n".encode())
         await writer.drain()
@@ -68,7 +72,9 @@ async def main(argv: list[str]) -> None:
     if argv[:1] == ["proxy"] and len(argv) == 2:
         server = await asyncio.start_unix_server(proxy_client, path=argv[1])
     elif argv[:1] == ["relay"] and len(argv) == 3:
-        server = await asyncio.start_server(lambda r, w: relay_client(r, w, argv[2]), "127.0.0.1", int(argv[1]))
+        server = await asyncio.start_server(
+            lambda r, w: relay_client(r, w, argv[2]), "127.0.0.1", int(argv[1])
+        )
     else:
         raise SystemExit(__doc__)
     async with server:

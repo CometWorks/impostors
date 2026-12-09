@@ -138,7 +138,9 @@ def template(root: Path) -> Path:
         text, n = re.subn(r"<Mods\s*/>", mod, path.read_text(), count=1)
         assert n == 1, f"{name}: no empty <Mods />"
         text = re.sub(
-            r"<ViewDistance>\d+</ViewDistance>", "<ViewDistance>15000</ViewDistance>", text
+            r"<ViewDistance>\d+</ViewDistance>",
+            "<ViewDistance>15000</ViewDistance>",
+            text,
         )
         path.write_text(text)
     return target
@@ -166,7 +168,9 @@ def header(path: Path) -> dict:
 
 def far(rows: dict[int, dict]) -> dict[int, dict]:
     """The asteroids' impostors"""
-    return {i: r for i, r in rows.items() if ASTEROID_BASE <= i < ASTEROID_BASE + ASTEROIDS}
+    return {
+        i: r for i, r in rows.items() if ASTEROID_BASE <= i < ASTEROID_BASE + ASTEROIDS
+    }
 
 
 def settled(rows: dict[int, dict], head: dict) -> bool:
@@ -174,7 +178,10 @@ def settled(rows: dict[int, dict], head: dict) -> bool:
     asteroids = far(rows)
     return (
         len(asteroids) == ASTEROIDS
-        and all(r["shape"] != "none" and r["shape"].split("/")[1] == r["lod"] for r in asteroids.values())
+        and all(
+            r["shape"] != "none" and r["shape"].split("/")[1] == r["lod"]
+            for r in asteroids.values()
+        )
         and head.get("chunkpending", "0") == "0"
     )
 
@@ -262,11 +269,18 @@ def run(bench: Bench, stats_file: Path) -> None:
         rows, head = cs.stats(stats_file), header(stats_file)
         if head.get("tick"):
             clock.append((time.monotonic() - spawned, int(head["tick"])))
-        if first is None and far(rows) and all(r["shape"] != "none" for r in far(rows).values()):
+        if (
+            first is None
+            and far(rows)
+            and all(r["shape"] != "none" for r in far(rows).values())
+        ):
             first = time.monotonic() - spawned
         return rows, head
 
-    spots = [(i % PAD_SIZE, 1 + i // PAD_SIZE**2, (i // PAD_SIZE) % PAD_SIZE) for i in range(2 * PLACE)]
+    spots = [
+        (i % PAD_SIZE, 1 + i // PAD_SIZE**2, (i // PAD_SIZE) % PAD_SIZE)
+        for i in range(2 * PLACE)
+    ]
     burst = place(bench, api, spots[:PLACE], spawned)
     sample()
 
@@ -274,15 +288,33 @@ def run(bench: Bench, stats_file: Path) -> None:
     rows, head = sample()
     last_tick = int(head.get("lastshapetick", "-1"))
     last = next((t for t, tick in clock if tick >= last_tick), None)
-    bench.check("every asteroid got the level its state names", bool(done), json.dumps(far(rows))[:600])
+    bench.check(
+        "every asteroid got the level its state names",
+        bool(done),
+        json.dumps(far(rows))[:600],
+    )
 
     settled_times = place(bench, api, spots[PLACE:], spawned)
     time.sleep(3)
     rows, head = sample()
-    counts = {k: int(head.get(k, "0")) for k in (
-        "shapes", "shapekb", "recvkb", "chunks", "chunkkb", "chunkdups", "chunkstale",
-        "chunkcorrupt", "chunkrequests", "chunkwholes", "chunkdone", "chunkabandoned", "chunkpending",
-    )}
+    counts = {
+        k: int(head.get(k, "0"))
+        for k in (
+            "shapes",
+            "shapekb",
+            "recvkb",
+            "chunks",
+            "chunkkb",
+            "chunkdups",
+            "chunkstale",
+            "chunkcorrupt",
+            "chunkrequests",
+            "chunkwholes",
+            "chunkdone",
+            "chunkabandoned",
+            "chunkpending",
+        )
+    }
     measurements = {
         "chunkBytesPerSecond": CHUNKS,
         "faults": FAULTS,
@@ -296,21 +328,32 @@ def run(bench: Bench, stats_file: Path) -> None:
         "placements": {"during": burst, "after": settled_times},
     }
     bench.record("measurements", measurements)
-    print(json.dumps({k: v for k, v in measurements.items() if k != "placements"}), flush=True)
+    print(
+        json.dumps({k: v for k, v in measurements.items() if k != "placements"}),
+        flush=True,
+    )
 
     bench.check("no shape left on its way", counts["chunkpending"] == 0, str(counts))
     if CHUNKS > 0:
         bench.check("shapes came in chunks", counts["chunkdone"] > 0, str(counts))
     else:
-        bench.check("no chunks with ChunkBytesPerSecond 0", counts["chunks"] == 0, str(counts))
+        bench.check(
+            "no chunks with ChunkBytesPerSecond 0", counts["chunks"] == 0, str(counts)
+        )
     if FAULTS:
-        bench.check("missing chunks were asked for", counts["chunkrequests"] > 0, str(counts))
+        bench.check(
+            "missing chunks were asked for", counts["chunkrequests"] > 0, str(counts)
+        )
         if "corrupt" in FAULTS:
-            bench.check("damaged chunks were caught", counts["chunkcorrupt"] > 0, str(counts))
+            bench.check(
+                "damaged chunks were caught", counts["chunkcorrupt"] > 0, str(counts)
+            )
     bench.check(
         "every placement showed on the client",
         all(t.get("seconds") is not None for t in burst + settled_times),
-        json.dumps([t for t in burst + settled_times if t.get("seconds") is None])[:400],
+        json.dumps([t for t in burst + settled_times if t.get("seconds") is None])[
+            :400
+        ],
     )
     lines = [
         l
@@ -343,7 +386,9 @@ def main() -> None:
     finally:
         bench.close()
     failed = [c for c in bench.result.checks if not c.passed]
-    print(f"{'PASSED' if not failed else 'FAILED'}: {len(failed)} failure(s), evidence in {bench.dir}")
+    print(
+        f"{'PASSED' if not failed else 'FAILED'}: {len(failed)} failure(s), evidence in {bench.dir}"
+    )
     sys.exit(len(failed))
 
 
