@@ -18,6 +18,9 @@ as many again for the baseline.
                    inside tests/netns_link.sh, which gives it a network namespace of its own.
     IMP_ASTEROIDS  how many asteroids, 6 by default
     IMP_PLACE      blocks to place in each phase, 20 by default
+    IMP_MOD        the client's mod folder instead of this checkout's, like an older release's
+                   ImpostorsMod/Mod; with IMP_EXPECT=inline the run checks that every shape came
+                   inline, as for a mod or a server (CLUSTER_EXTRA_PLUGINS) without chunks
 
 Checks: every far impostor ends with a shape at the level its state names, and nothing is left
 pending; chunks came only with IMP_CHUNKS; with IMP_FAULTS, damaged chunks were caught and
@@ -57,6 +60,9 @@ FAULTS = os.environ.get("IMP_FAULTS", "")
 LINK = os.environ.get("IMP_LINK", "")
 ASTEROIDS = int(os.environ.get("IMP_ASTEROIDS", "6"))
 PLACE = int(os.environ.get("IMP_PLACE", "20"))
+INLINE = os.environ.get("IMP_EXPECT") == "inline"
+if os.environ.get("IMP_MOD"):
+    cs.MOD = Path(os.environ["IMP_MOD"])
 
 PAD_ID = 130000000000000301
 # The field: the pad and the asteroids around it, far from the spawn, so the shapes come at once
@@ -361,7 +367,7 @@ def run(bench: Bench, stats_file: Path) -> None:
     )
 
     bench.check("no shape left on its way", counts["chunkpending"] == 0, str(counts))
-    if CHUNKS > 0:
+    if CHUNKS > 0 and not INLINE:
         bench.check("shapes came in chunks", counts["chunkdone"] > 0, str(counts))
     else:
         bench.check(
@@ -390,6 +396,15 @@ def run(bench: Bench, stats_file: Path) -> None:
         if "chunks (" in l or "chunk faults" in l
     ]
     bench.record("server-chunk-lines", lines)
+    if INLINE and lines:  # an older server logs no chunk counts
+        sent = [
+            int(m.group(1)) for l in lines if (m := re.search(r"; (\d+) chunks \(", l))
+        ]
+        bench.check(
+            "the server sent no chunks",
+            sent and not any(sent),
+            " | ".join(l[-200:] for l in lines[:3]),
+        )
 
 
 def main() -> None:
