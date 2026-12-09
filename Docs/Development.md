@@ -17,6 +17,13 @@ the whitelist, loading the mod in the game does.
 - `tests/scenario.py` checks it all in game: an isolated Magnetar server with the plugin and
   a headless client that has only the mod. `IMP_ONLY=zones` runs only the safe zone checks.
   See its docstring.
+- `tests/chunks` runs the chunked shape transfer (SE-2527) over a simulated link with loss,
+  duplicates, reordering and damaged chunks, no game needed: `dotnet run` in that folder prints
+  PASS or FAIL per scenario. Run it after a change to `Common/Chunks.cs`.
+- `tests/cluster_chunks.py` sends the shapes of six close asteroids in chunks through a cluster
+  bench's Gateway to a client with only the mod, and times block placement while they arrive.
+  `IMP_CHUNKS=0` sends them the old way, `IMP_FAULTS` damages chunks on purpose, and `IMP_LINK`
+  shapes the client's link with netem inside `tests/netns_link.sh`. See its docstring.
 - `tests/version_mismatch.py` joins the Seed 2 world with a mod or an asteroid pack other
   than the server's (`IMP_MOD_CLIENT`, `IMP_PACK_CLIENT`) and samples the client's CPU and
   the shapes it gets; with `IMP_EXPECT=mismatch` it checks that the player is told to restart
