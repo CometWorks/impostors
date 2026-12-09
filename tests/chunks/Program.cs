@@ -48,7 +48,10 @@ internal static class Program
                 Jitter = 20,
             },
             Shapes(20, 2),
-            6000
+            6000,
+            // A lost request and a lost or damaged answer fail a round 40% of the time, so three
+            // failed rounds in a row may send one of the 20 shapes whole.
+            wholes: 1
         );
         Run(
             "announcements 2 s behind their chunks",
@@ -231,7 +234,7 @@ internal static class Program
 
         public void Step()
         {
-            Sender.Pump(64 * 1024 / 60, writer, Send, Stored);
+            Sender.Pump(32 * 1024 / 60, writer, Send, Stored);
             foreach (var (at, message) in unreliable.Where(u => u.at <= Ticks).ToList())
             {
                 unreliable.Remove((at, message));

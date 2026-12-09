@@ -10,7 +10,7 @@ shapes arrive, and times each from the request to the block showing on the clien
 reliable game traffic the shapes share the connection with. After all of them came, it places
 as many again for the baseline.
 
-    IMP_CHUNKS     ChunkBytesPerSecond on every process, 65536 by default; 0 sends every shape
+    IMP_CHUNKS     ChunkBytesPerSecond on every process, 32768 by default; 0 sends every shape
                    reliably, as before SE-2527
     IMP_FAULTS     IMPOSTORS_CHUNK_FAULTS for the nodes, like loss=0.2,dup=0.1,reorder=0.2,corrupt=0.05
     IMP_LINK       netem on the Gateway's Direct Transport port, like "delay 50ms rate 4mbit" for
@@ -55,7 +55,7 @@ from cluster_scenario import HOST, MOD_ID, CLIENT_ID, PROCESSES  # noqa: E402
 
 from bench import Bench  # noqa: E402
 
-CHUNKS = int(os.environ.get("IMP_CHUNKS", "65536"))
+CHUNKS = int(os.environ.get("IMP_CHUNKS", "32768"))
 FAULTS = os.environ.get("IMP_FAULTS", "")
 LINK = os.environ.get("IMP_LINK", "")
 ASTEROIDS = int(os.environ.get("IMP_ASTEROIDS", "6"))

@@ -759,7 +759,7 @@ can't leave the server's copy of the store out of step.
 A reliable message holds up the reliable game traffic sent after it, block placement included,
 until all of it got through, and the finest level of an asteroid is about 150 KB. So a shape over
 256 bytes goes to a client that takes them in unreliable chunks, paced at `ChunkBytesPerSecond`
-per player (64 KB/s), and only its announcement takes the reliable path:
+per player (32 KB/s, the reliable shape credit), and only its announcement takes the reliable path:
 
 - The ShapeData entry announces the shape: its level, length and FNV-1a hash. It goes in the
   ShapeData messages' usual order, and both shape stores add the shape there, the client's
