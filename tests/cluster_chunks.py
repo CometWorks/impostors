@@ -3,9 +3,9 @@ Test/): a Gateway (gateway-rs), the World Authority and two nodes, all with the 
 plugin, and one headless Direct Transport client with only the Impostors mod, cold caches on
 both sides.
 
-The world is the cluster's Cluster-Simple with asteroids 4 km around the spawn, near enough for
+The world is the cluster's Cluster-Simple with asteroids 4.5 km around the spawn, near enough for
 their finest levels (about 150 KB each), and a small static pad next to the player. Once the
-player is in, the client places armor blocks on the pad one after another while the asteroids'
+player is in, the client places small cargo containers on the pad one after another while the asteroids'
 shapes arrive, and times each from the request to the block showing on the client: the
 reliable game traffic the shapes share the connection with. After all of them came, it places
 as many again for the baseline.
@@ -59,10 +59,19 @@ ASTEROIDS = int(os.environ.get("IMP_ASTEROIDS", "6"))
 PLACE = int(os.environ.get("IMP_PLACE", "20"))
 
 PAD_ID = 130000000000000301
-PAD = (40.0, 0.0, 60.0)
+# The field: the pad and the asteroids around it, far from the spawn, so the shapes come at once
+# when the player is teleported there
+FIELD = (30000.0, 0.0, 0.0)
+PAD = (FIELD[0] + 40.0, FIELD[1], FIELD[2] + 60.0)
 PAD_SIZE = 6
 ASTEROID_BASE = 130000000000000400
-ASTEROID_DISTANCE = 4000.0
+ASTEROID_DISTANCE = 4500.0
+# Unedited asteroids replicate out to about ViewDistance / sqrt(3), 3.5 km: the asteroids stay
+# outside of that, so the client gets their impostors
+VIEW_DISTANCE = 6000
+MAX_DISTANCE = 10000
+# A block the Remote API can read back (it fails on armor blocks)
+BLOCK = "LargeBlockSmallContainer"
 
 
 def asteroid_xml(index: int, position) -> str:
@@ -108,9 +117,9 @@ def asteroid_positions():
     for i in range(ASTEROIDS):
         angle = 2 * math.pi * i / ASTEROIDS
         yield (
-            ASTEROID_DISTANCE * math.cos(angle) - 256,
-            (300 if i % 2 else -300) - 256,
-            ASTEROID_DISTANCE * math.sin(angle) - 256,
+            FIELD[0] + ASTEROID_DISTANCE * math.cos(angle) - 256,
+            FIELD[1] + (300 if i % 2 else -300) - 256,
+            FIELD[2] + ASTEROID_DISTANCE * math.sin(angle) - 256,
         )
 
 
@@ -139,7 +148,7 @@ def template(root: Path) -> Path:
         assert n == 1, f"{name}: no empty <Mods />"
         text = re.sub(
             r"<ViewDistance>\d+</ViewDistance>",
-            "<ViewDistance>15000</ViewDistance>",
+            f"<ViewDistance>{VIEW_DISTANCE}</ViewDistance>",
             text,
         )
         path.write_text(text)
@@ -153,7 +162,9 @@ def stage(bench: Bench) -> Path:
             '<?xml version="1.0" encoding="utf-8"?>\n<PluginConfig '
             'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
             'xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
-            f"<ChunkBytesPerSecond>{CHUNKS}</ChunkBytesPerSecond></PluginConfig>\n"
+            f"<ChunkBytesPerSecond>{CHUNKS}</ChunkBytesPerSecond>"
+            # The field shows only once the player is there
+            f"<MaxDistance>{MAX_DISTANCE}</MaxDistance></PluginConfig>\n"
         )
     return stats_file
 
@@ -203,13 +214,15 @@ def shape_link(bench: Bench) -> None:
     bench.record("link", {"port": port, "commands": commands})
 
 
-def place(bench: Bench, api, spots: list, start: float) -> list[dict]:
-    """Places armor blocks on the pad one after another; for each the seconds from the request
-    to the block on the client"""
+def place(bench: Bench, api, spots: list, start: float, until=None) -> list[dict]:
+    """Places blocks on the pad one after another, until says stop or the spots ran out; for
+    each the seconds from the request to the block on the client"""
     times = []
     for spot in spots:
+        if until and until():
+            break
         sent = time.monotonic()
-        result = api.character_build_block(PAD_ID, spot)
+        result = api.character_build_block(PAD_ID, spot, subtype=BLOCK)
         if not result.get("sent"):
             times.append({"spot": spot, "at": sent - start, "error": result})
             continue
@@ -253,12 +266,24 @@ def run(bench: Bench, stats_file: Path) -> None:
     if LINK:
         shape_link(bench)
     api = bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    spawned = time.monotonic()
+    character = bench.wait_spawned(CLIENT_ID)
     bench.ensure_gameplay_focus(CLIENT_ID)
+
+    def node():
+        owner = bench.entity_owner(bench.diag("entities"), character["entityId"])
+        return owner[0][0] if owner else None
+
+    before = node()
+    time.sleep(5)
+    bench.check(
+        "no asteroid impostors before the teleport",
+        not far(cs.stats(stats_file)),
+        str(far(cs.stats(stats_file)))[:300],
+    )
     x, y, z = PAD
     middle = PAD_SIZE * 2.5 / 2
     api.character_teleport(x + middle, y + 6, z - middle)
+    spawned = time.monotonic()  # the shapes' clock starts at the arrival
 
     # Ticks of the client's stats against our clock, for the shapes' arrival
     clock = []
@@ -277,11 +302,12 @@ def run(bench: Bench, stats_file: Path) -> None:
             first = time.monotonic() - spawned
         return rows, head
 
+    # Up to four layers on the pad: while the shapes arrive, then IMP_PLACE more
     spots = [
         (i % PAD_SIZE, 1 + i // PAD_SIZE**2, (i // PAD_SIZE) % PAD_SIZE)
-        for i in range(2 * PLACE)
+        for i in range(4 * PAD_SIZE**2)
     ]
-    burst = place(bench, api, spots[:PLACE], spawned)
+    burst = place(bench, api, spots[:-PLACE], spawned, until=lambda: settled(*sample()))
     sample()
 
     done = cs.wait(lambda: settled(*sample()), 600, 0.5)
@@ -294,9 +320,10 @@ def run(bench: Bench, stats_file: Path) -> None:
         json.dumps(far(rows))[:600],
     )
 
-    settled_times = place(bench, api, spots[PLACE:], spawned)
+    settled_times = place(bench, api, spots[len(burst) :][:PLACE], spawned)
     time.sleep(3)
     rows, head = sample()
+    bench.record("nodes", {"before": before, "after": node()})
     counts = {
         k: int(head.get(k, "0"))
         for k in (
