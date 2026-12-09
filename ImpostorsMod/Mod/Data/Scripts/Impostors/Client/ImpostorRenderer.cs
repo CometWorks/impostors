@@ -191,6 +191,12 @@ namespace Impostors
         // again with a state only
         private readonly ShapeStore<ClientShape> store = new ShapeStore<ClientShape>();
 
+        // Shapes coming in chunks (SE-2527): in the store already, empty until all of it came
+        private readonly ChunkReceiver chunks = new ChunkReceiver();
+
+        // For stats.txt: the tick the last shape arrived, inline or in chunks
+        private int lastShapeTick = -1;
+
         // The shapes of earlier sessions on disk; for the local player with a pack one in memory
         // for the changed asteroids, otherwise null. Caching what it gets once the Inventory
         // went out.
@@ -683,6 +689,7 @@ namespace Impostors
             active = false;
             impostors.Clear();
             store.Clear();
+            chunks.Clear();
             pack = null;
             gridPack = null;
             early = null;
@@ -756,6 +763,7 @@ namespace Impostors
                 writer.Byte((byte)(cache != null ? 1 : 0));
                 writer.Byte((byte)(PicksAsteroids ? 1 : 0));
                 WritePin();
+                writer.Byte(1);
                 SendToServer();
             }
 
@@ -783,6 +791,9 @@ namespace Impostors
             // A few View messages per second at most
             if (tick % 10 == 0)
                 SendView();
+
+            if (tick % 5 == 0)
+                chunks.Update(tick, RequestChunks, Kept);
 
             if (tick % ReadyCheckTicks == 5)
             {
@@ -1270,6 +1281,28 @@ namespace Impostors
                     + zoomTick
                     + " recvkb="
                     + receivedBytes / 1024
+                    + " lastshapetick="
+                    + lastShapeTick
+                    + " chunks="
+                    + chunks.ChunkCount
+                    + " chunkkb="
+                    + chunks.ChunkBytes / 1024
+                    + " chunkdups="
+                    + chunks.Duplicates
+                    + " chunkstale="
+                    + chunks.Stale
+                    + " chunkcorrupt="
+                    + chunks.Corrupt
+                    + " chunkrequests="
+                    + chunks.Requests
+                    + " chunkwholes="
+                    + chunks.Wholes
+                    + " chunkdone="
+                    + chunks.Completed
+                    + " chunkabandoned="
+                    + chunks.Abandoned
+                    + " chunkpending="
+                    + chunks.Pending
                     + " turntick="
                     + turnTick
                     + " jumptick="
@@ -1426,7 +1459,14 @@ namespace Impostors
 
             try
             {
-                Receive(new ByteReader(message, 1), message[0]);
+                if (message[0] == Protocol.ShapeChunk)
+                {
+                    // After a Restart, what the server sent before it got the Hello
+                    if (serverInstance != 0)
+                        Complete(chunks.Receive(message, tick));
+                }
+                else
+                    Receive(new ByteReader(message, 1), message[0]);
             }
             catch (Exception e)
             {
@@ -1468,6 +1508,7 @@ namespace Impostors
                     {
                         impostors.Clear();
                         store.Clear();
+                        chunks.Clear();
                         if (early != null)
                             early.Reset();
                         serverInstance = instance;
@@ -1484,6 +1525,7 @@ namespace Impostors
                         // Those we show early stay.
                         ForgetServed();
                         store.Clear();
+                        chunks.Clear();
                         viewZoomed = false;
                         viewReported = false;
                         SendInventory();
@@ -1526,6 +1568,13 @@ namespace Impostors
                             ) && store.TryGet(state.Id, state.Lod, state.Version, out stored)
                         )
                         {
+                            if (stored == null)
+                            {
+                                // Still coming in chunks, or given up on: we keep drawing the
+                                // shape we have
+                                chunks.Revive(state.Id, state.Lod, state.Version, tick);
+                                continue;
+                            }
                             impostor.Shape = stored;
                             if (impostor.FirstShapeTick < 0)
                                 impostor.FirstShapeTick = tick;
@@ -1558,6 +1607,18 @@ namespace Impostors
                         var version = r.Int();
                         byte[] data;
                         ClientShape shape;
+                        if (r.Peek() == Chunks.Marker)
+                        {
+                            // Follows in chunks; in the store from now on, as on the server
+                            r.Byte();
+                            var chunkedLod = r.Byte();
+                            var length = r.Int();
+                            var hash = r.Int();
+                            if (!(PicksAsteroids && early.Noticed(id, version)))
+                                store.Add(id, chunkedLod, version, length, null);
+                            Complete(chunks.Announce(id, version, chunkedLod, length, hash, tick));
+                            continue;
+                        }
                         if (r.Peek() == Protocol.FromCache)
                         {
                             r.Byte();
@@ -1602,6 +1663,7 @@ namespace Impostors
                                 Cache(id, version, shape.Lod, data);
                         }
 
+                        lastShapeTick = tick;
                         if (PicksAsteroids && early.Noticed(id, version))
                         {
                             // From the pack or inline: the cache keeps every level of the version
@@ -1609,6 +1671,19 @@ namespace Impostors
                             if (caching)
                                 Cache(id, version, shape.Lod, data);
                             early.AddLevel(id, shape.Lod, data.Length);
+                            chunks.Done(id, shape.Lod, version);
+                            continue;
+                        }
+
+                        ClientShape placeholder;
+                        if (
+                            store.TryGet(id, shape.Lod, version, out placeholder)
+                            && placeholder == null
+                        )
+                        {
+                            // The whole shape, after its chunks didn't make it
+                            chunks.Done(id, shape.Lod, version);
+                            Arrived(id, version, shape);
                             continue;
                         }
 
@@ -1632,6 +1707,73 @@ namespace Impostors
                     break;
                 }
             }
+        }
+
+        // A shape put together from its chunks, its hash checked: handled like a shape inline in
+        // ShapeData
+        private void Complete(ChunkReceiver.Transfer transfer)
+        {
+            if (transfer == null)
+                return;
+            var id = transfer.Id;
+            var version = transfer.Version;
+            var data = transfer.Data;
+            var shape = ClientShape.Read(new ByteReader(data), version);
+            shapeCount++;
+            shapeBytes += data.Length;
+            lastShapeTick = tick;
+            if (caching && !local)
+                Cache(id, version, shape.Lod, data);
+            if (PicksAsteroids && early.Noticed(id, version))
+            {
+                if (caching)
+                    Cache(id, version, shape.Lod, data);
+                early.AddLevel(id, shape.Lod, data.Length);
+                return;
+            }
+            Arrived(id, version, shape);
+        }
+
+        // A shape that took a while: it fills its place in the store, and the impostor draws it
+        // if its state still names it, or if it had none
+        private void Arrived(long id, int version, ClientShape shape)
+        {
+            store.Set(id, shape.Lod, version, shape);
+            ClientImpostor impostor;
+            if (!impostors.TryGetValue(id, out impostor))
+                return;
+            if (
+                impostor.Shape != null
+                && (impostor.State.Version != version || impostor.State.Lod != shape.Lod)
+            )
+                return;
+            impostor.Shape = shape;
+            impostor.ShapeTick = tick;
+            if (impostor.FirstShapeTick < 0)
+                impostor.FirstShapeTick = tick;
+        }
+
+        // Asks the server for the missing chunks of a shape, or all of it reliably
+        private void RequestChunks(ChunkReceiver.Transfer transfer, bool whole)
+        {
+            writer.Clear();
+            writer.Byte(Protocol.Resend);
+            writer.Long(transfer.Id);
+            writer.Int(transfer.Version);
+            writer.Byte(transfer.Lod);
+            writer.Byte(whole ? Chunks.Whole : (byte)0);
+            if (!whole)
+                ChunkReceiver.WriteMissing(writer, transfer);
+            SendToServer();
+        }
+
+        // Whether a shape on its way still has its place in the store; changed asteroids we pick
+        // ourselves don't go into it
+        private bool Kept(long id, byte lod, int version)
+        {
+            ClientShape stored;
+            return store.TryGet(id, lod, version, out stored)
+                || PicksAsteroids && early.Noticed(id, version);
         }
 
         // The cache is for what only the server has: a level of the asteroid pack stays in the
@@ -1686,6 +1828,7 @@ namespace Impostors
         {
             impostors.Clear();
             store.Clear();
+            chunks.Clear();
             if (early != null)
                 early.Reset();
             serverInstance = 0;
@@ -1699,6 +1842,7 @@ namespace Impostors
             writer.Byte(1);
             writer.Byte((byte)(PicksAsteroids ? 1 : 0));
             WritePin();
+            writer.Byte(1);
             SendToServer();
         }
 
@@ -2157,7 +2301,10 @@ namespace Impostors
             for (var lod = shape.Lod / 2; lod >= 2; lod /= 2)
             {
                 ClientShape stored;
-                if (!store.TryGet(impostor.State.Id, (byte)lod, shape.Version, out stored))
+                if (
+                    !store.TryGet(impostor.State.Id, (byte)lod, shape.Version, out stored)
+                    || stored == null
+                )
                     continue;
                 var cost = Cost(impostor, stored, eye, false);
                 if (cost <= room)

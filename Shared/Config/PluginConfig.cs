@@ -36,6 +36,7 @@ public class PluginConfig : IPluginConfig
     private int maxImpostorsPerPlayer = 4000;
     private int maxQuadsPerFrame = 16384;
     private int shapeBytesPerSecond = 32 * 1024;
+    private int chunkBytesPerSecond = 64 * 1024;
     private int rebuildSeconds = 60;
     private int newGridBuildsPerMinute = 30;
     private int refreshSeconds = 600;
@@ -129,6 +130,12 @@ public class PluginConfig : IPluginConfig
     {
         get => shapeBytesPerSecond;
         set => SetValue(ref shapeBytesPerSecond, value);
+    }
+
+    public int ChunkBytesPerSecond
+    {
+        get => chunkBytesPerSecond;
+        set => SetValue(ref chunkBytesPerSecond, value);
     }
 
     public int RebuildSeconds

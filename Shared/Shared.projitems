@@ -20,6 +20,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\GridSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ImpostorEntry.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ImpostorRegistry.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Impostors\ChunkFaults.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ImpostorService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\SafeZoneSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ShapeBuild.cs" />
@@ -27,6 +28,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\VoxelSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\VoxelShapes.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\ImpostorsMod\Mod\Data\Scripts\Impostors\Common\AsteroidPack.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\ImpostorsMod\Mod\Data\Scripts\Impostors\Common\Chunks.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\ImpostorsMod\Mod\Data\Scripts\Impostors\Common\GridPack.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\ImpostorsMod\Mod\Data\Scripts\Impostors\Common\Protocol.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\ImpostorsMod\Mod\Data\Scripts\Impostors\Common\ShapeStore.cs" />
