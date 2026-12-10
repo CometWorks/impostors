@@ -570,10 +570,15 @@ server's Welcome. Its Hello says so (a fifth byte).
   the levels it picks have arrived. The next join takes it from the cache, and the server sends
   nothing for it.
 - An asteroid deleted from the world gets a Remove, as the client's pack still has it.
-- Grids, safe zones, and clients without the pack or the cache keep the server-picked path.
-- Offline and on a lobby host the local renderer with the pack picks its asteroids the same
-  way (SE-740). It has no disk cache, so it keeps the changed asteroids' states and levels in
-  a cache in memory only, which is never loaded or saved, and its Inventory lists the pack.
+- Grids, safe zones, and clients without the cache keep the server-picked path. Since
+  SE-2173 a client without the pack picks its asteroids too: the server sends it every
+  asteroid's levels once, nearest first, into its cache. Picked by the server, the
+  procedural asteroids beyond the view distance all counted against the quad budget, also
+  those behind the player, and 4000 of them came out as boxes of level 2.
+- Offline and on a lobby host the local renderer picks its asteroids the same way (SE-740),
+  with or without the pack (SE-2173). It has no disk cache, so it keeps the states and levels
+  the pack doesn't have in a cache in memory only, which is never loaded or saved, and its
+  Inventory lists the pack.
   Neither side picks the asteroids within the camera's far plane, where the game draws the
   real ones. Before, the local service picked their levels once a second, so the right level
   came up to a second after a move.
@@ -1096,14 +1101,18 @@ gap without creating entities:
   distance of the replication center (less `ReplicationMargin`), so the server holds an
   impostor there only while the client's asteroid streams in. The client hides it once it
   draws, as it does for any asteroid.
-- Quad budget: a field gives a player thousands of them, and squeezed evenly into
+- Levels: a client that picks its asteroids (see "Client-picked asteroids") gets every level
+  built, so level 32 and coarser of each, and level 64 of those near enough to want more than
+  level 16 (`Finer` from the client-picked path too), and fits them to its view.
+- Quad budget, for an older mod the server picks for: a field gives a player thousands of them, and squeezed evenly into
   `MaxQuadsPerFrame` (see "Levels" above) 4000 came out at about 4 quads each: boxes of
   level 2 a few dozen pixels wide on a 2880 pixel wide screen. So before the even squeeze
-  takes anything below a quarter of its on-screen size (two levels under the wanted one),
-  the smallest procedural ones on screen are left out (`LeaveOutProcedural`). In the Empty
-  World 1848 of 4000 stayed. Saved asteroids and grids keep the even squeeze. The per-player minute line
-  counts both, the most in one pick: those squeezed below a quarter and the procedural ones
-  left out.
+  takes anything below the level its on-screen size wants, the smallest procedural ones on
+  screen are left out (`LeaveOutProcedural`): the near ones keep their detail, the far dots
+  go. Allowed down to a quarter of the size (two levels coarser), 1848 of 4000 stayed, but
+  their cells showed as blocks a dozen pixels wide. Saved asteroids and grids keep the even
+  squeeze. The per-player minute line counts both, the most in one pick: those squeezed
+  below their level and the procedural ones left out.
 - Build: on a build thread, `MyCompositeShapeProvider.CreateAsteroidShape` under the seed the
   game generates it with (`GetObjectIdSeed`), in a `MyOctreeStorage` of its size. The storage
   is read like a real asteroid's (see "Asteroids"). The content hash is the seed's: the

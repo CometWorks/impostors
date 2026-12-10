@@ -68,7 +68,7 @@ public sealed class ProceduralSource : ImpostorSource, IDisposable
     // 8000 of 6000 to 9000 quads for a 1024 m asteroid). Far asteroids never show it, so it is
     // built only for one wanted at more than this many cells across: 40 pixels, a 1024 m
     // asteroid within about 34 km, or zoomed. Otherwise it waits until a pick wants it.
-    private const double FineCells = 16;
+    internal const double FineCells = 16;
     private const double CellsPerPixel = 1 / 2.5;
 
     // A pass stops generating cells after this long and hands over what it found, the next

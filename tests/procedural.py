@@ -33,7 +33,7 @@ Checks:
 - off: nothing procedural built or shown
 - cold and warm: at least MIN_SHOWN procedural impostors shown, and every asteroid the game
   generated near the player sits where the source put it (its self-check in the log)
-- cold and warm: none drawn coarser than for a quarter of its size to fit the client's quad
+- cold and warm: none drawn coarser than its on-screen size wants to fit the client's quad
   budget, the smallest procedural ones are left out instead; squeezed evenly, thousands of
   them came out as boxes of level 2
 - cold against warm, when both ran: building in the background adds no hitches, the 99th
@@ -300,7 +300,7 @@ def checks(results: dict) -> None:
             f"{r['placed']} match, {r['misplaced']} differ",
         )
         check(
-            f"{phase}: none squeezed below a quarter of its size",
+            f"{phase}: none squeezed below the level its size wants",
             r["squeezed"] == 0,
             f"{r['squeezed']} squeezed, {r['left_out']} left out at most",
         )

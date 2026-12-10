@@ -31,9 +31,10 @@ public sealed class ImpostorService : IDisposable
     // Cells per on-screen pixel of an impostor's diameter, about one cell per 2.5 pixels
     private const double CellsPerPixel = 1 / 2.5;
 
-    // Drawn for at least a quarter of their on-screen size, two levels under the wanted one,
-    // before procedural asteroids are left out for the quad budget (LeaveOutProcedural)
-    private const double MinFitScale = 0.25;
+    // Drawn at the level their on-screen size wants before procedural asteroids are left out
+    // for the quad budget (LeaveOutProcedural). At a quarter, two levels coarser, their cells
+    // showed as blocks a dozen pixels wide on a 2880 pixel wide screen.
+    private const double MinFitScale = 1;
 
     // Zoomed views beyond this are treated as this much, finer levels give nothing more
     private const double MaxZoom = 32;
@@ -1076,6 +1077,16 @@ public sealed class ImpostorService : IDisposable
                     entry.Pixels,
                     2 * radius / Math.Max(distance, 1) * PixelsPerRadian
                 );
+
+                // A procedural one built without level 64 gets it once it is near enough to
+                // want more than FineCells (ProceduralSource.PrepareBuild): the client picks
+                // from the levels it got
+                if (
+                    entry.Capped
+                    && !entry.Building
+                    && entry.Pixels * CellsPerPixel > ProceduralSource.FineCells
+                )
+                    entry.Finer = true;
                 if (entry.Shapes != null && Built(entry) > 0 && !HasAll(viewer, entry))
                     notices.Add(entry);
                 continue;
@@ -1440,7 +1451,7 @@ public sealed class ImpostorService : IDisposable
             }
         }
 
-        // Counted for the log: the ones drawn coarser than for a quarter of their size
+        // Counted for the log: the ones drawn coarser than MinFitScale of their size wants
         var squeezed = 0;
         for (var i = 0; i < shown.Count; i++)
         {
@@ -1472,8 +1483,8 @@ public sealed class ImpostorService : IDisposable
             .ToList();
     }
 
-    // The smallest procedural asteroids make room when the rest would be drawn for less than
-    // MinFitScale of their size (SE-2173). A field gives a player thousands of them, which
+    // The smallest procedural asteroids make room when the rest would be drawn coarser than
+    // MinFitScale of their size wants (SE-2173). A field gives a player thousands of them, which
     // squeezed evenly into the client's MaxQuadsPerFrame come out as boxes of level 2 a few
     // dozen pixels wide. A procedural asteroid left out is one the world has no entity for,
     // so its loss is a few small dots; saved asteroids and grids keep the even squeeze.
