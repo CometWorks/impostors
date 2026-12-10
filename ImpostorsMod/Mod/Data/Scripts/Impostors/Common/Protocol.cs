@@ -39,7 +39,9 @@ namespace Impostors
         // Then the pin (SE-1826): string Release, long id of the asteroid pack the client read,
         // 0 for none, -1 when it has one it can't read, and long id of its grid pack, 0 for
         // none. A server that differs in any of them tells the player to restart the game and
-        // sends no asteroids; a Hello without them comes from a mod older than the pin.
+        // sends no asteroids; a Hello without them comes from a mod older than the pin. Then
+        // byte 1 when the client takes shapes in chunks (SE-2527, see Chunks); older servers
+        // ignore it and send every shape inline.
         public const byte Hello = 1;
 
         // Server to client: byte version, long server instance id, int most impostor quads the
@@ -68,7 +70,10 @@ namespace Impostors
         // Server to client: ushort count, then count times long id, int version and a shape
         // (see Shape, or ZoneShape for a safe zone). Small shapes share a message. The client
         // adds each to its ShapeStore. In place of a shape, byte FromCache and the byte level
-        // tell the client to take that shape from its disk cache (see Inventory).
+        // tell the client to take that shape from its disk cache (see Inventory). Or, for a
+        // client that said so in its Hello, byte Chunks.Marker, the byte level, int length and
+        // int hash of a shape that follows in ShapeChunk messages; the client adds it to its
+        // ShapeStore here all the same, empty until all of it came.
         public const byte ShapeData = 5;
 
         // Client to server: float vertical field of view with zoom (radians), ushort viewport
@@ -98,6 +103,18 @@ namespace Impostors
         // client has (see GridPack). A server with the same one sends FromCache for the shapes
         // in it. Older servers ignore the message, older clients don't send it.
         public const byte GridPack = 9;
+
+        // Server to client, unreliable: int hash of the rest of the message, long id, int
+        // version, byte level, ushort index, then
+        // that part of the shape, Chunks.PayloadBytes of it but the last (see Chunks). Paced
+        // per player at ChunkBytesPerSecond.
+        public const byte ShapeChunk = 10;
+
+        // Client to server: long id, int version, byte level, byte flags, then the mask of the
+        // missing chunks of a shape announced in ShapeData. With Chunks.Whole in the flags the
+        // server sends the whole shape in a reliable ShapeData message instead. A server
+        // ignores it for a shape that is no longer that impostor's current version.
+        public const byte Resend = 11;
 
         // Most seconds a server waits for an announced Inventory
         public const int InventoryWait = 10;
@@ -426,9 +443,14 @@ namespace Impostors
 
         public void Bytes(byte[] value)
         {
-            Ensure(value.Length);
-            Buffer.BlockCopy(value, 0, buffer, length, value.Length);
-            length += value.Length;
+            Bytes(value, 0, value.Length);
+        }
+
+        public void Bytes(byte[] value, int start, int count)
+        {
+            Ensure(count);
+            Buffer.BlockCopy(value, start, buffer, length, count);
+            length += count;
         }
 
         public void ByteAt(int position, byte value)

@@ -731,15 +731,18 @@ before.
 
 ## Protocol
 
-Mod networking on channel 47213, reliable messages up to 16 KB:
+Mod networking on channel 47213, reliable messages up to 16 KB, and the unreliable shape chunks
+(see [Chunked shapes](#chunked-shapes-se-2527)):
 
 | Message | Direction | Content |
 |---|---|---|
-| Hello | client to server | protocol version, whether the client has nothing from the server yet, whether an Inventory follows, whether it picks the asteroids' levels itself, its pin (see "Version pin"); at load and every 30 s |
+| Hello | client to server | protocol version, whether the client has nothing from the server yet, whether an Inventory follows, whether it picks the asteroids' levels itself, its pin (see "Version pin"), whether it takes shapes in chunks; at load and every 30 s |
 | Welcome | server to client | protocol version, server instance id, `MaxQuadsPerFrame`, the asteroid range and `MinPixels` (see "Early asteroids"), whether it started over with the client, its pin |
 | States | server to client | impostor states: id, kind (grid, voxel or safe zone), version, level, radius, position, orientation, velocity, safe zone tint (74 bytes each); a level from the shape store switches the impostor to it |
 | Remove | server to client | impostor ids |
-| ShapeData | server to client | count, then id, version and shape per impostor; or a 1 and the level for a shape in the client's disk cache |
+| ShapeData | server to client | count, then id, version and shape per impostor; or a 1 and the level for a shape in the client's disk cache; or 255, the level, length and hash of a shape that follows in chunks |
+| ShapeChunk | server to client, unreliable | hash of the message, id, version, level, index and up to 880 bytes of the shape |
+| Resend | client to server | id, version and level of a chunked shape, and the mask of its missing chunks, or a flag asking for all of it in a ShapeData message |
 | View | client to server | field of view with zoom, viewport width and height, view direction, spectator camera and its position; while zoomed or spectating |
 | Ready | client to server | ids of impostors whose real entity started drawing, then those whose entity stopped |
 | GridPack | client to server | the id of the world's grid pack the client has, right before the Inventory; see [Grid pack](GridPack.md) |
@@ -750,6 +753,42 @@ cluster node a player was moved to learns about the client within 30 s. A differ
 instance id makes the client drop everything it has, shape store included. A hello from a
 client without a Welcome yet makes the server start over with that player, so a quick rejoin
 can't leave the server's copy of the store out of step.
+
+### Chunked shapes (SE-2527)
+
+A reliable message holds up the reliable game traffic sent after it, block placement included,
+until all of it got through, and the finest level of an asteroid is about 150 KB. So a shape over
+256 bytes goes to a client that takes them in unreliable chunks, paced at `ChunkBytesPerSecond`
+per player (32 KB/s, the reliable shape credit), and only its announcement takes the reliable path:
+
+- The ShapeData entry announces the shape: its level, length and FNV-1a hash. It goes in the
+  ShapeData messages' usual order, and both shape stores add the shape there, the client's
+  empty until all of it came. So the stores stay in step without telling each other, and a
+  state that names the shape before it arrived leaves the client drawing the shape it has.
+- A chunk message is at most 900 bytes: the game takes at most 1024 bytes in an unreliable mod
+  message, and the transports add their headers. On a cluster the node link sends an unreliable
+  frame over its MTU (1024 bytes until it found a larger one) as a reliable one, and gateway-rs
+  drops an unreliable frame over a Direct Transport client's MTU. Each chunk carries a hash of
+  itself, so a damaged one counts as lost; the shape's hash checks the whole before the client
+  draws or caches it.
+- Chunks may come in any order, twice, or before their announcement, which may wait behind
+  other reliable traffic: the client keeps those for 10 s (1 MB at most).
+- The server sends the shapes in the order it announced them. Once chunks of a later shape
+  come, or nothing came for half a second, the client asks for the missing chunks of a shape
+  with a Resend message. Those go out ahead of the rest. After three requests in a row that
+  brought nothing, or 16 in all, it asks for the whole shape once, in a reliable ShapeData
+  message, and then gives up until a state names the shape again.
+- A newer version of the same level replaces one still on its way, and the server drops a
+  request for a version that is no longer the impostor's. A shape the stores dropped stops
+  being sent and asked for.
+- The client says in its Hello that it takes chunks. A server without them ignores that byte
+  and sends every shape inline, and an older client gets every shape inline from a newer
+  server. `ChunkBytesPerSecond` 0 sends every shape inline too.
+
+`tests/chunks` runs the two sides over a simulated link with loss, duplicates, reordering and
+damage in a second. `tests/cluster_chunks.py` sends them through a Gateway to a client with
+only the mod, with chunks damaged on purpose by the server (`IMPOSTORS_CHUNK_FAULTS`) or a link
+shaped with netem, and times block placement while the shapes arrive.
 
 ### Version pin (SE-1826)
 

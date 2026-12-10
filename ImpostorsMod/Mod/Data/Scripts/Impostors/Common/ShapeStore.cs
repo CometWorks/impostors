@@ -83,6 +83,17 @@ namespace Impostors
                 Compact();
         }
 
+        // Gives a shape added earlier its value, keeping its place in the order
+        public void Set(long id, byte lod, int version, T value)
+        {
+            Item[] slots;
+            if (!items.TryGetValue(id, out slots))
+                return;
+            var slot = Slot(lod);
+            if (slots[slot].Present && slots[slot].Version == version)
+                slots[slot].Value = value;
+        }
+
         public bool TryGet(long id, byte lod, int version, out T value)
         {
             Item[] slots;
