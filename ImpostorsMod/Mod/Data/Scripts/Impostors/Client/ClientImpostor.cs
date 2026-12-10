@@ -26,6 +26,12 @@ namespace Impostors
         // Quads per face, the camera sees the faces whose normals point towards it
         public readonly int[] FaceCounts = new int[6];
 
+        // Billboards per face with the surface pattern's pieces, for the impostor PieceId at
+        // the tile size PieceTile; worked out on first use
+        public int[] PieceCounts;
+        public float PieceTile;
+        public long PieceId;
+
         // Quad indices sorted back to front for the local view direction SortedFor
         public int[] Order;
         public Vector3 SortedFor;
@@ -120,12 +126,20 @@ namespace Impostors
         // The tick since which the real entity is in the scene with its render objects, -1
         // while it isn't
         public int DrawableTick = -1;
+        public uint VoxelRenderId = uint.MaxValue;
 
         // The real entity draws: the impostor is hidden
         public bool Ready;
 
         // Behind a planet's sea level sphere this frame, seen from the camera: not drawn
         public bool Occluded;
+
+        // Picked for the last frame, but its drawing stopped at the quad budget (SE-2465)
+        public bool Cut;
+
+        // Drawn with the surface pattern this frame: the pattern's pieces fit into the room the
+        // impostors picked left in the quad budget (SE-2465)
+        public bool Detail;
 
         // What the server was told last about Ready
         public bool Reported;

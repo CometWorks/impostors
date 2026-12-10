@@ -54,6 +54,11 @@ public interface IPluginConfig : INotifyPropertyChanged
     // Shape data sent to one player per second on average, bytes
     int ShapeBytesPerSecond { get; set; }
 
+    // Pace of the shape chunks to one player, bytes per second (SE-2527): larger shapes go
+    // over unreliable messages at this rate, so they don't hold up the reliable game traffic.
+    // 0 sends every shape in reliable messages, as before.
+    int ChunkBytesPerSecond { get; set; }
+
     // Shortest time between two rebuilds of the same impostor, seconds
     int RebuildSeconds { get; set; }
 

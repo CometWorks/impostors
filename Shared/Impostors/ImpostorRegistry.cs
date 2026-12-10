@@ -86,6 +86,8 @@ public sealed class ImpostorRegistry
 
     public int Count => entries.Count;
 
+    public bool TryGet(long id, out ImpostorEntry entry) => entries.TryGetValue(id, out entry);
+
     public void BeginScan() => scan++;
 
     // The entry of this id, created if new, marked as seen in the current scan

@@ -64,6 +64,9 @@ public sealed class ImpostorService : IDisposable
     private GridPackWriter gridWriter;
     private ProceduralSource procedural;
 
+    // Damages the chunks on purpose for the tests, from IMPOSTORS_CHUNK_FAULTS
+    private readonly ChunkFaults faults = ChunkFaults.FromEnvironment();
+
     // Players told to restart the game for a mod or pack that differs from ours (SE-1826)
     private readonly HashSet<ulong> warned = new();
     private int tick;
@@ -146,6 +149,13 @@ public sealed class ImpostorService : IDisposable
 
         // A View message arrived, the impostors are picked again on the next tick
         public bool Dirty;
+
+        // The client takes shapes in chunks (SE-2527), and the ones on their way to it
+        public bool Chunked;
+        public readonly ChunkSender Chunks = new();
+        public int Resends;
+        public int Wholes;
+        public int Obsolete;
 
         public Viewer(ulong steamId, bool local)
         {
@@ -379,7 +389,10 @@ public sealed class ImpostorService : IDisposable
     private void Update()
     {
         var now = MySession.Static.ElapsedPlayTime.TotalSeconds;
-        if (++tick % 60 != 0)
+        ++tick;
+        foreach (var viewer in viewers.Values)
+            PumpChunks(viewer);
+        if (tick % 60 != 0)
         {
             // A zoom gets its finer levels within a few ticks, not at the next full second.
             // Six picks per second at most, however many View messages a client sends.
@@ -452,6 +465,8 @@ public sealed class ImpostorService : IDisposable
         {
             foreach (var viewer in viewers.Values)
                 LogViewer(viewer);
+            if (faults != null)
+                log.Info($"Impostor chunk faults so far: {faults}");
 
             var (built, cached, packed, unchanged, reusedCpuMs) = registry.TakeCounts();
             var ms = 1000.0 / Stopwatch.Frequency;
@@ -587,8 +602,17 @@ public sealed class ImpostorService : IDisposable
                 + $"{viewer.Shapes} shapes ({viewer.ShapeBytes / 1024} KB), {viewer.States} states, "
                 + $"{viewer.Removed} removed, {viewer.Restored} from the client's store, {viewer.FromDisk} from its disk cache "
                 + $"({viewer.Store.Count} stored, {viewer.Store.Bytes / 1024} KB), {viewer.MaxWaiting} waiting at most, "
-                + $"{viewer.Sent.Count} shown"
+                + $"{viewer.Sent.Count} shown; "
+                + $"{viewer.Chunks.ChunksSent} chunks ({viewer.Chunks.BytesSent / 1024} KB), {viewer.Chunks.ResentChunks} of them again "
+                + $"on {viewer.Resends} requests, {viewer.Wholes} whole shapes resent, {viewer.Obsolete} requests for old versions, "
+                + $"{viewer.Chunks.Queued} shapes queued"
         );
+        viewer.Chunks.ChunksSent = 0;
+        viewer.Chunks.BytesSent = 0;
+        viewer.Chunks.ResentChunks = 0;
+        viewer.Resends = 0;
+        viewer.Wholes = 0;
+        viewer.Obsolete = 0;
         viewer.Picks = 0;
         viewer.PickTicks = 0;
         viewer.MaxPickTicks = 0;
@@ -651,6 +675,13 @@ public sealed class ImpostorService : IDisposable
             return;
         }
 
+        if (message[0] == Protocol.Resend)
+        {
+            if (message.Length >= 15 && viewers.TryGetValue(sender, out var resendViewer))
+                OnResend(new ByteReader(message, 1), resendViewer);
+            return;
+        }
+
         if (message[0] == Protocol.GridPack)
         {
             if (message.Length >= 9 && viewers.TryGetValue(sender, out var packViewer))
@@ -696,6 +727,10 @@ public sealed class ImpostorService : IDisposable
         }
         var viewer = viewers[sender];
         viewer.PicksAsteroids = message.Length > 4 && message[4] == 1;
+        var chunked = TakesChunks(message);
+        if (viewer.Chunked && !chunked)
+            viewer.Chunks.Clear();
+        viewer.Chunked = chunked;
         viewer.Mismatch = !local && Mismatch(message, sender);
         if (viewer.Mismatch)
             viewer.PicksAsteroids = false;
@@ -770,6 +805,76 @@ public sealed class ImpostorService : IDisposable
                 TellRestart(sender);
         }
         return true;
+    }
+
+    // Whether the Hello says the client takes shapes in chunks: the byte after its pin
+    private static bool TakesChunks(byte[] message)
+    {
+        if (message.Length <= 6)
+            return false;
+        var r = new ByteReader(message, 5);
+        r.Ascii();
+        return r.Remaining >= 17 && message[r.Position + 16] == 1;
+    }
+
+    // The client misses chunks of a shape, or asks for all of it reliably after too many
+    // tries. A shape that is no longer the impostor's current version is gone for good: its
+    // id and level carry a newer one, or none.
+    private void OnResend(ByteReader r, Viewer viewer)
+    {
+        var id = r.Long();
+        var version = r.Int();
+        var lod = r.Byte();
+        var flags = r.Byte();
+        var shape =
+            registry.TryGet(id, out var entry) && entry.Version == version && entry.Shapes != null
+                ? entry.Shapes[entry.ShapeIndex(lod)]
+                : null;
+        if (shape == null || shape[0] != lod)
+        {
+            viewer.Obsolete++;
+            return;
+        }
+        if ((flags & Chunks.Whole) == 0)
+        {
+            viewer.Resends++;
+            viewer.Chunks.Resend(id, version, shape, r);
+            return;
+        }
+
+        // Inline and reliable, both shape stores have it already
+        viewer.Wholes++;
+        writer.Clear();
+        writer.Byte(Protocol.ShapeData);
+        writer.UShort(1);
+        writer.Long(id);
+        writer.Int(version);
+        writer.Bytes(shape);
+        Send(viewer.SteamId);
+    }
+
+    // Sends this tick's share of the player's chunks
+    private void PumpChunks(Viewer viewer)
+    {
+        if (viewer.Chunks.Queued == 0)
+            return;
+        viewer.Chunks.Pump(
+            Math.Max(config.ChunkBytesPerSecond / 60, 1),
+            writer,
+            bytes => SendChunk(viewer.SteamId, bytes),
+            (id, lod, version) => viewer.Store.TryGet(id, lod, version, out _)
+        );
+    }
+
+    private void SendChunk(ulong steamId, byte[] message)
+    {
+        if (faults == null)
+            MyAPIGateway.Multiplayer.SendMessageTo(Protocol.Channel, message, steamId, false);
+        else
+            faults.Send(
+                message,
+                m => MyAPIGateway.Multiplayer.SendMessageTo(Protocol.Channel, m, steamId, false)
+            );
     }
 
     // A chat line to the player, for a mod too old to show the popup itself
@@ -1228,7 +1333,7 @@ public sealed class ImpostorService : IDisposable
         viewer.States += states.Count;
         viewer.MaxWaiting = Math.Max(viewer.MaxWaiting, viewer.Waiting);
         SendStates(viewer.SteamId, states);
-        SendShapes(viewer.SteamId, shapes);
+        SendShapes(viewer, shapes);
     }
 
     // The client has this level of the entry's current version
@@ -1488,12 +1593,15 @@ public sealed class ImpostorService : IDisposable
     }
 
     // Small shapes share a message up to MaxMessageSize: hundreds of far asteroids at levels 2
-    // and 4 take a few dozen bytes each. A larger shape goes alone.
+    // and 4 take a few dozen bytes each. A larger shape goes alone, or in chunks to a client
+    // that takes them: then its entry only announces it.
     private void SendShapes(
-        ulong steamId,
+        Viewer viewer,
         List<(ImpostorEntry entry, byte[] shape, bool cached)> shapes
     )
     {
+        var steamId = viewer.SteamId;
+        var chunked = viewer.Chunked && !viewer.Local && config.ChunkBytesPerSecond > 0;
         var start = 0;
         while (start < shapes.Count)
         {
@@ -1506,7 +1614,7 @@ public sealed class ImpostorService : IDisposable
                 start + count < shapes.Count
                 && (
                     count == 0
-                    || writer.Length + 12 + Encoded(shapes[start + count])
+                    || writer.Length + 12 + Encoded(shapes[start + count], chunked)
                         <= Protocol.MaxMessageSize
                 )
             )
@@ -1518,6 +1626,14 @@ public sealed class ImpostorService : IDisposable
                 {
                     writer.Byte(Protocol.FromCache);
                     writer.Byte(shape[0]);
+                }
+                else if (chunked && shape.Length > Chunks.InlineBytes)
+                {
+                    writer.Byte(Chunks.Marker);
+                    writer.Byte(shape[0]);
+                    writer.Int(shape.Length);
+                    writer.Int(Chunks.Hash(shape));
+                    viewer.Chunks.Add(entry.Id, entry.Version, shape);
                 }
                 else
                 {
@@ -1531,8 +1647,13 @@ public sealed class ImpostorService : IDisposable
         }
     }
 
-    private static int Encoded((ImpostorEntry entry, byte[] shape, bool cached) item) =>
-        item.cached ? 2 : item.shape.Length;
+    private static int Encoded(
+        (ImpostorEntry entry, byte[] shape, bool cached) item,
+        bool chunked
+    ) =>
+        item.cached ? 2
+        : chunked && item.shape.Length > Chunks.InlineBytes ? 10
+        : item.shape.Length;
 
     private void Send(ulong steamId)
     {

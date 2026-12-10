@@ -17,6 +17,13 @@ the whitelist, loading the mod in the game does.
 - `tests/scenario.py` checks it all in game: an isolated Magnetar server with the plugin and
   a headless client that has only the mod. `IMP_ONLY=zones` runs only the safe zone checks.
   See its docstring.
+- `tests/chunks` runs the chunked shape transfer (SE-2527) over a simulated link with loss,
+  duplicates, reordering and damaged chunks, no game needed: `dotnet run` in that folder prints
+  PASS or FAIL per scenario. Run it after a change to `Common/Chunks.cs`.
+- `tests/cluster_chunks.py` sends the shapes of six asteroids in chunks through a cluster
+  bench's Gateway to a client with only the mod, and times block placement while they arrive.
+  `IMP_CHUNKS=0` sends them the old way, `IMP_FAULTS` damages chunks on purpose, and `IMP_LINK`
+  shapes the client's link with netem inside `tests/netns_link.sh`. See its docstring.
 - `tests/version_mismatch.py` joins the Seed 2 world with a mod or an asteroid pack other
   than the server's (`IMP_MOD_CLIENT`, `IMP_PACK_CLIENT`) and samples the client's CPU and
   the shapes it gets; with `IMP_EXPECT=mismatch` it checks that the player is told to restart
@@ -63,11 +70,18 @@ the whitelist, loading the mod in the game does.
   client test probe's `sun.txt` steps the Sun from night to day, and each step is shot with
   the impostors hidden and drawn, or with the real asteroids at a long view distance. Its
   `sheet` command puts runs side by side. See its docstring.
+- `tests/near_cut.py` checks that the nearest asteroid impostors still draw when the ring of
+  the Octahedron design world fills the quad budget, offline with the client plugin: no
+  impostor may be cut at the budget, and the nearest ones on screen must be drawn (SE-2465).
+  See its docstring.
 - `tests/streaming.py` checks the hand-over when the player arrives fast: it jumps from 5 km
   to next to the station, a safe zone and an asteroid, deep into the replication cube, and
   checks that the impostor stays and is drawn until the real entity draws, at the full
   level for its new distance once the next pick has sent it, then hides and goes. `IMP_WITH_PLUGIN=1` also runs the client plugin, which tells
-  the mod when an asteroid's meshes show. See its docstring.
+  the mod when an asteroid's meshes show. With the plugin enabled, `IMP_ONLY=voxel-reload`
+  recreates the asteroid's clipmap under its original entity ID and checks that the
+  replacement's meshes end the handoff (SE-2528). `IMP_CAPTURE=1` saves screenshots of
+  that arrival. See the script's docstring.
 - `tests/arrival.py` arrives next to the stations of the "Octahedron - Seed 2" world, the
   way a Trade Lane drops a ship out of its tunnel: from 20 km out to 600 m from each
   station's safe zone. Until the real grids draw, the stand-ins must show the full level for

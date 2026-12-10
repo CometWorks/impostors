@@ -20,6 +20,7 @@ The file is read only when the server starts, so changes take effect after a res
 | `MaxImpostorsPerPlayer` | 4000 | The largest on screen win |
 | `MaxQuadsPerFrame` | 16384 | Most impostor quads a client draws per frame; the server picks coarser levels to fit |
 | `ShapeBytesPerSecond` | 32768 | Shape data sent to one player per second, on average |
+| `ChunkBytesPerSecond` | 32768 | Pace of the shapes sent in unreliable chunks to one player, the same as the reliable shape credit, see [Chunked shapes](Design.md#chunked-shapes-se-2527); 0 sends every shape in reliable messages |
 | `RebuildSeconds` | 60 | Shortest time between two rebuilds of an impostor |
 | `NewGridBuildsPerMinute` | 30 | First builds of new grid groups started per minute, the largest first, so a ship shot into pieces doesn't build them all at once; 0 for no limit |
 | `RefreshSeconds` | 600 | Impostors in view are rebuilt this often to catch paint changes |

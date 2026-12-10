@@ -729,21 +729,26 @@ def ensure_character(api: RemoteAPI, timeout: float = 300.0) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            character = api.get_character()
-            if character.get("state") not in (None, "dead"):
-                return character
-        except Exception:  # noqa: BLE001 -- 503 without a character
-            pass
-        try:
-            screens = api.list_screens()
             medical = next(
-                (i for i, s in enumerate(screens) if "Medical" in s.get("type", "")),
+                (
+                    s["index"]
+                    for s in api.list_screens()
+                    if "Medical" in s.get("type", "")
+                ),
                 None,
             )
-            if medical is not None:
-                for button in ("Join", "Respawn"):
+            if medical is None:
+                character = api.get_character()
+                if character.get("state") not in (None, "dead"):
+                    return character
+            else:
+                for selector in (
+                    {"name": "Respawn"},
+                    {"text": "Join"},
+                    {"text": "Respawn"},
+                ):
                     try:
-                        api.control_click(text=button, screen=medical)
+                        api.control_click(screen=medical, **selector)
                         break
                     except Exception:  # noqa: BLE001 -- the other page of the screen
                         continue

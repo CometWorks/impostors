@@ -152,7 +152,7 @@ namespace Impostors
         // it the impostor stays this long, ticks.
         public const long VoxelLoadedMessage = 4721300002;
         private const int VoxelReadyTicks = 300;
-        private readonly HashSet<long> loadedVoxels = new HashSet<long>();
+        private readonly Dictionary<long, uint> loadedVoxels = new Dictionary<long, uint>();
 
         // Re-sort a shape's quads when the view direction turned by about 3 degrees
         private const float ResortCosine = 0.9986f;
@@ -190,6 +190,12 @@ namespace Impostors
         // Every shape the server sent, it switches to one of them or shows a removed impostor
         // again with a state only
         private readonly ShapeStore<ClientShape> store = new ShapeStore<ClientShape>();
+
+        // Shapes coming in chunks (SE-2527): in the store already, empty until all of it came
+        private readonly ChunkReceiver chunks = new ChunkReceiver();
+
+        // For stats.txt: the tick the last shape arrived, inline or in chunks
+        private int lastShapeTick = -1;
 
         // The shapes of earlier sessions on disk; for the local player with a pack one in memory
         // for the changed asteroids, otherwise null. Caching what it gets once the Inventory
@@ -311,6 +317,9 @@ namespace Impostors
         // Stats: asteroid quads drawn with the pattern last frame, and the billboards they took
         private int detailQuads;
         private int detailPieces;
+
+        // Stats: impostors picked for the frame whose drawing stopped at the budget (SE-2465)
+        private int cut;
         private int lastDetailQuads;
         private int lastDetailPieces;
 
@@ -680,6 +689,7 @@ namespace Impostors
             active = false;
             impostors.Clear();
             store.Clear();
+            chunks.Clear();
             pack = null;
             gridPack = null;
             early = null;
@@ -753,6 +763,7 @@ namespace Impostors
                 writer.Byte((byte)(cache != null ? 1 : 0));
                 writer.Byte((byte)(PicksAsteroids ? 1 : 0));
                 WritePin();
+                writer.Byte(1);
                 SendToServer();
             }
 
@@ -780,6 +791,9 @@ namespace Impostors
             // A few View messages per second at most
             if (tick % 10 == 0)
                 SendView();
+
+            if (tick % 5 == 0)
+                chunks.Update(tick, RequestChunks, Kept);
 
             if (tick % ReadyCheckTicks == 5)
             {
@@ -946,16 +960,27 @@ namespace Impostors
                 var id = impostor.State.Id;
                 if (id == 0)
                     continue;
-                if (!RealDrawable(id))
+                var renderId = DrawableRenderId(id);
+                var isVoxel = impostor.State.Kind == ImpostorKind.Voxel;
+                if (renderId == uint.MaxValue)
                 {
                     impostor.DrawableTick = -1;
                     loadedVoxels.Remove(id);
                 }
-                else if (impostor.DrawableTick < 0)
+                else if (
+                    impostor.DrawableTick < 0
+                    || (isVoxel && impostor.VoxelRenderId != renderId)
+                )
                     impostor.DrawableTick = tick;
+                if (isVoxel)
+                    impostor.VoxelRenderId = renderId;
+
+                uint loadedId;
+                var meshesLoaded =
+                    isVoxel && loadedVoxels.TryGetValue(id, out loadedId) && loadedId == renderId;
                 var wait =
-                    impostor.State.Kind != ImpostorKind.Voxel ? ReadyTicks
-                    : loadedVoxels.Contains(id) ? ReadyCheckTicks
+                    !isVoxel ? ReadyTicks
+                    : meshesLoaded ? ReadyCheckTicks
                     : VoxelReadyTicks;
                 var ready = impostor.DrawableTick >= 0 && tick - impostor.DrawableTick >= wait;
 
@@ -965,13 +990,7 @@ namespace Impostors
                     if (readyLog.Count == 8)
                         readyLog.RemoveAt(0);
                     readyLog.Add(
-                        id
-                            + ":"
-                            + impostor.DrawableTick
-                            + ":"
-                            + tick
-                            + ":"
-                            + (loadedVoxels.Contains(id) ? 1 : 0)
+                        id + ":" + impostor.DrawableTick + ":" + tick + ":" + (meshesLoaded ? 1 : 0)
                     );
                 }
                 impostor.Ready = ready;
@@ -1009,13 +1028,13 @@ namespace Impostors
         // The real entity is in the scene and has render objects: a streamed grid once its
         // render cells are built, a safe zone once its model is, an asteroid its clipmap. An
         // entity that only exists may still be loading on the creation thread.
-        private static bool RealDrawable(long id)
+        private static uint DrawableRenderId(long id)
         {
             var entity = MyAPIGateway.Entities.GetEntityById(id);
             if (entity == null || entity.Closed || !entity.InScene || entity.Render == null)
-                return false;
+                return uint.MaxValue;
             var ids = entity.Render.RenderObjectIDs;
-            return ids != null && ids.Length > 0 && ids[0] != uint.MaxValue;
+            return ids != null && ids.Length > 0 ? ids[0] : uint.MaxValue;
         }
 
         // "impostor" in the mode file draws the impostors instead of the real entities,
@@ -1182,6 +1201,8 @@ namespace Impostors
                     + overBudget
                     + " coarser="
                     + coarser
+                    + " cut="
+                    + cut
                     + " noshape="
                     + NoShape()
                     + " waiting="
@@ -1260,6 +1281,28 @@ namespace Impostors
                     + zoomTick
                     + " recvkb="
                     + receivedBytes / 1024
+                    + " lastshapetick="
+                    + lastShapeTick
+                    + " chunks="
+                    + chunks.ChunkCount
+                    + " chunkkb="
+                    + chunks.ChunkBytes / 1024
+                    + " chunkdups="
+                    + chunks.Duplicates
+                    + " chunkstale="
+                    + chunks.Stale
+                    + " chunkcorrupt="
+                    + chunks.Corrupt
+                    + " chunkrequests="
+                    + chunks.Requests
+                    + " chunkwholes="
+                    + chunks.Wholes
+                    + " chunkdone="
+                    + chunks.Completed
+                    + " chunkabandoned="
+                    + chunks.Abandoned
+                    + " chunkpending="
+                    + chunks.Pending
                     + " turntick="
                     + turnTick
                     + " jumptick="
@@ -1320,6 +1363,10 @@ namespace Impostors
                         + (visible.Contains(impostor) ? 1 : 0)
                         + " occluded="
                         + (impostor.Occluded ? 1 : 0)
+                        + " cut="
+                        + (impostor.Cut ? 1 : 0)
+                        + " detail="
+                        + (impostor.Detail ? 1 : 0)
                         + " early="
                         + (impostor.Early ? 1 : 0)
                         + " firstshape="
@@ -1356,8 +1403,12 @@ namespace Impostors
 
         private void OnVoxelLoaded(object message)
         {
-            if (message is long)
-                loadedVoxels.Add((long)message);
+            if (!(message is long))
+                return;
+            var id = (long)message;
+            var renderId = DrawableRenderId(id);
+            if (renderId != uint.MaxValue)
+                loadedVoxels[id] = renderId;
         }
 
         // Impostors the server sent no shape for yet
@@ -1408,7 +1459,14 @@ namespace Impostors
 
             try
             {
-                Receive(new ByteReader(message, 1), message[0]);
+                if (message[0] == Protocol.ShapeChunk)
+                {
+                    // After a Restart, what the server sent before it got the Hello
+                    if (serverInstance != 0)
+                        Complete(chunks.Receive(message, tick));
+                }
+                else
+                    Receive(new ByteReader(message, 1), message[0]);
             }
             catch (Exception e)
             {
@@ -1450,6 +1508,7 @@ namespace Impostors
                     {
                         impostors.Clear();
                         store.Clear();
+                        chunks.Clear();
                         if (early != null)
                             early.Reset();
                         serverInstance = instance;
@@ -1466,6 +1525,7 @@ namespace Impostors
                         // Those we show early stay.
                         ForgetServed();
                         store.Clear();
+                        chunks.Clear();
                         viewZoomed = false;
                         viewReported = false;
                         SendInventory();
@@ -1508,6 +1568,13 @@ namespace Impostors
                             ) && store.TryGet(state.Id, state.Lod, state.Version, out stored)
                         )
                         {
+                            if (stored == null)
+                            {
+                                // Still coming in chunks, or given up on: we keep drawing the
+                                // shape we have
+                                chunks.Revive(state.Id, state.Lod, state.Version, tick);
+                                continue;
+                            }
                             impostor.Shape = stored;
                             if (impostor.FirstShapeTick < 0)
                                 impostor.FirstShapeTick = tick;
@@ -1540,6 +1607,18 @@ namespace Impostors
                         var version = r.Int();
                         byte[] data;
                         ClientShape shape;
+                        if (r.Peek() == Chunks.Marker)
+                        {
+                            // Follows in chunks; in the store from now on, as on the server
+                            r.Byte();
+                            var chunkedLod = r.Byte();
+                            var length = r.Int();
+                            var hash = r.Int();
+                            if (!(PicksAsteroids && early.Noticed(id, version)))
+                                store.Add(id, chunkedLod, version, length, null);
+                            Complete(chunks.Announce(id, version, chunkedLod, length, hash, tick));
+                            continue;
+                        }
                         if (r.Peek() == Protocol.FromCache)
                         {
                             r.Byte();
@@ -1584,6 +1663,7 @@ namespace Impostors
                                 Cache(id, version, shape.Lod, data);
                         }
 
+                        lastShapeTick = tick;
                         if (PicksAsteroids && early.Noticed(id, version))
                         {
                             // From the pack or inline: the cache keeps every level of the version
@@ -1591,6 +1671,19 @@ namespace Impostors
                             if (caching)
                                 Cache(id, version, shape.Lod, data);
                             early.AddLevel(id, shape.Lod, data.Length);
+                            chunks.Done(id, shape.Lod, version);
+                            continue;
+                        }
+
+                        ClientShape placeholder;
+                        if (
+                            store.TryGet(id, shape.Lod, version, out placeholder)
+                            && placeholder == null
+                        )
+                        {
+                            // The whole shape, after its chunks didn't make it
+                            chunks.Done(id, shape.Lod, version);
+                            Arrived(id, version, shape);
                             continue;
                         }
 
@@ -1614,6 +1707,73 @@ namespace Impostors
                     break;
                 }
             }
+        }
+
+        // A shape put together from its chunks, its hash checked: handled like a shape inline in
+        // ShapeData
+        private void Complete(ChunkReceiver.Transfer transfer)
+        {
+            if (transfer == null)
+                return;
+            var id = transfer.Id;
+            var version = transfer.Version;
+            var data = transfer.Data;
+            var shape = ClientShape.Read(new ByteReader(data), version);
+            shapeCount++;
+            shapeBytes += data.Length;
+            lastShapeTick = tick;
+            if (caching && !local)
+                Cache(id, version, shape.Lod, data);
+            if (PicksAsteroids && early.Noticed(id, version))
+            {
+                if (caching)
+                    Cache(id, version, shape.Lod, data);
+                early.AddLevel(id, shape.Lod, data.Length);
+                return;
+            }
+            Arrived(id, version, shape);
+        }
+
+        // A shape that took a while: it fills its place in the store, and the impostor draws it
+        // if its state still names it, or if it had none
+        private void Arrived(long id, int version, ClientShape shape)
+        {
+            store.Set(id, shape.Lod, version, shape);
+            ClientImpostor impostor;
+            if (!impostors.TryGetValue(id, out impostor))
+                return;
+            if (
+                impostor.Shape != null
+                && (impostor.State.Version != version || impostor.State.Lod != shape.Lod)
+            )
+                return;
+            impostor.Shape = shape;
+            impostor.ShapeTick = tick;
+            if (impostor.FirstShapeTick < 0)
+                impostor.FirstShapeTick = tick;
+        }
+
+        // Asks the server for the missing chunks of a shape, or all of it reliably
+        private void RequestChunks(ChunkReceiver.Transfer transfer, bool whole)
+        {
+            writer.Clear();
+            writer.Byte(Protocol.Resend);
+            writer.Long(transfer.Id);
+            writer.Int(transfer.Version);
+            writer.Byte(transfer.Lod);
+            writer.Byte(whole ? Chunks.Whole : (byte)0);
+            if (!whole)
+                ChunkReceiver.WriteMissing(writer, transfer);
+            SendToServer();
+        }
+
+        // Whether a shape on its way still has its place in the store; changed asteroids we pick
+        // ourselves don't go into it
+        private bool Kept(long id, byte lod, int version)
+        {
+            ClientShape stored;
+            return store.TryGet(id, lod, version, out stored)
+                || PicksAsteroids && early.Noticed(id, version);
         }
 
         // The cache is for what only the server has: a level of the asteroid pack stays in the
@@ -1668,6 +1828,7 @@ namespace Impostors
         {
             impostors.Clear();
             store.Clear();
+            chunks.Clear();
             if (early != null)
                 early.Reset();
             serverInstance = 0;
@@ -1681,6 +1842,7 @@ namespace Impostors
             writer.Byte(1);
             writer.Byte((byte)(PicksAsteroids ? 1 : 0));
             WritePin();
+            writer.Byte(1);
             SendToServer();
         }
 
@@ -1864,7 +2026,7 @@ namespace Impostors
                 budget = MathHelper.Clamp(frameBudget, 0, maxQuads);
 
             // One over the budget is drawn at a coarser level we have, or left out, which leaves
-            // room for smaller ones behind it
+            // room for smaller ones behind it. One quad each: the surface pattern comes after.
             var quads = 0;
             var count = 0;
             coarser = 0;
@@ -1872,7 +2034,7 @@ namespace Impostors
             {
                 var impostor = visible[i];
                 impostor.Drawn = impostor.Shape;
-                var cost = Cost(impostor, impostor.Shape, eye);
+                var cost = Cost(impostor, impostor.Shape, eye, false);
                 if (quads + cost > budget)
                 {
                     cost = Coarser(impostor, budget - quads, eye);
@@ -1885,6 +2047,24 @@ namespace Impostors
                 }
                 quads += cost;
                 visible[count++] = impostor;
+            }
+
+            // The surface pattern for the largest on screen while its pieces fit into the room
+            // left. The rest of the picked are drawn plain, none of them is dropped for a pattern.
+            // Taken from the pick's room, the pattern left the nearest without a draw (SE-2465).
+            for (var i = 0; i < count; i++)
+            {
+                var impostor = visible[i];
+                impostor.Detail = false;
+                if (detailTile <= 0 || impostor.State.Kind != ImpostorKind.Voxel)
+                    continue;
+                var extra =
+                    Cost(impostor, impostor.Drawn, eye, true)
+                    - Cost(impostor, impostor.Drawn, eye, false);
+                if (quads + extra > budget)
+                    continue;
+                quads += extra;
+                impostor.Detail = true;
             }
 
             var sun = MyVisualScriptLogicProvider.GetSunDirection();
@@ -1910,6 +2090,9 @@ namespace Impostors
             parts.Sort((a, b) => b.Distance.CompareTo(a.Distance));
 
             drawnQuads = 0;
+            cut = 0;
+            for (var i = 0; i < count; i++)
+                visible[i].Cut = false;
             detailFrame = (detailFrame + 1) % detailPool.Length;
             detailUsed = 0;
             lastDetailQuads = detailQuads;
@@ -2051,7 +2234,11 @@ namespace Impostors
             foreach (var q in ZoneQuads(impostor, eye))
             {
                 if (drawnQuads >= budget)
+                {
+                    cut++;
+                    impostor.Cut = true;
                     return;
+                }
                 var center =
                     position + Vector3D.TransformNormal(q.Center * zone.HalfExtents, rotation);
                 var normal = Vector3D.TransformNormal(q.Normal, rotation);
@@ -2114,9 +2301,12 @@ namespace Impostors
             for (var lod = shape.Lod / 2; lod >= 2; lod /= 2)
             {
                 ClientShape stored;
-                if (!store.TryGet(impostor.State.Id, (byte)lod, shape.Version, out stored))
+                if (
+                    !store.TryGet(impostor.State.Id, (byte)lod, shape.Version, out stored)
+                    || stored == null
+                )
                     continue;
-                var cost = Cost(impostor, stored, eye);
+                var cost = Cost(impostor, stored, eye, false);
                 if (cost <= room)
                 {
                     impostor.Drawn = stored;
@@ -2126,7 +2316,9 @@ namespace Impostors
             return -1;
         }
 
-        private int Cost(ClientImpostor impostor, ClientShape shape, Vector3D eye)
+        // Billboards of the shape's quads facing the eye, with the surface pattern's pieces or
+        // one per quad
+        private int Cost(ClientImpostor impostor, ClientShape shape, Vector3D eye, bool detail)
         {
             if (shape.IsZone)
                 return ZoneQuads(impostor, eye).Length;
@@ -2134,13 +2326,81 @@ namespace Impostors
             Vector3D position;
             Matrix rotation;
             var view = LocalView(impostor, eye, out position, out rotation);
+            var counts = detail ? PieceCounts(impostor, shape) : shape.FaceCounts;
             var cost = 0;
             for (var f = 0; f < 6; f++)
             {
                 if (Vector3.Dot(ClientShape.Normals[f], view) < 0)
-                    cost += shape.FaceCounts[f];
+                    cost += counts[f];
             }
             return cost;
+        }
+
+        // The surface pattern's pieces per face, as DrawDetail draws them, cached on the shape
+        private int[] PieceCounts(ClientImpostor impostor, ClientShape shape)
+        {
+            var id = impostor.State.Id;
+            if (shape.PieceCounts == null || shape.PieceTile != detailTile || shape.PieceId != id)
+            {
+                var counts = new int[6];
+                for (var i = 0; i < shape.Count; i++)
+                {
+                    float a0,
+                        a1,
+                        b0,
+                        b1;
+                    DetailSpan(
+                        id,
+                        shape.Centers[i],
+                        shape.Faces[i],
+                        shape.HalfSizes[i],
+                        out a0,
+                        out a1,
+                        out b0,
+                        out b1
+                    );
+                    counts[shape.Faces[i]] += Tiles(a0, a1) * Tiles(b0, b1);
+                }
+                shape.PieceCounts = counts;
+                shape.PieceTile = detailTile;
+                shape.PieceId = id;
+            }
+            return shape.PieceCounts;
+        }
+
+        // The tiles of the detail texture a quad's span along one axis crosses, as DrawDetail
+        // walks them
+        private int Tiles(float from, float to)
+        {
+            var n = 0;
+            for (var t = (float)Math.Floor(from / detailTile); t * detailTile < to; t++)
+                n++;
+            return n;
+        }
+
+        // A quad's span along its face's U and V axes in the detail texture's frame, offset
+        // per asteroid by a hash of its id
+        private void DetailSpan(
+            long id,
+            Vector3 center,
+            byte face,
+            Vector2 half,
+            out float a0,
+            out float a1,
+            out float b0,
+            out float b1
+        )
+        {
+            int n,
+                u,
+                v;
+            Shape.Axes(face, out n, out u, out v);
+            var oa = Hash01(id, u) * detailTile;
+            var ob = Hash01(id, v) * detailTile;
+            a0 = center.GetDim(u) + oa - half.X;
+            a1 = center.GetDim(u) + oa + half.X;
+            b0 = center.GetDim(v) + ob - half.Y;
+            b1 = center.GetDim(v) + ob + half.Y;
         }
 
         // The direction from the camera to the impostor in its local frame, where it is and
@@ -2349,7 +2609,11 @@ namespace Impostors
                 if (!facing[face])
                     continue;
                 if (drawnQuads >= budget)
+                {
+                    cut++;
+                    impostor.Cut = true;
                     return;
+                }
 
                 var center = position + Vector3.TransformNormal(shape.Centers[i], rotation);
                 var normal = shape.Shading[i];
@@ -2365,7 +2629,7 @@ namespace Impostors
                     lit = Vector3.Lerp(lit, tint, ZoneTint);
                 var color = new Vector4(lit, 1f);
                 var half = shape.HalfSizes[i];
-                if (detailTile > 0 && voxel)
+                if (impostor.Detail)
                 {
                     // The pieces are billboards each: they count against the budget
                     var pieces = DrawDetail(
@@ -2416,10 +2680,11 @@ namespace Impostors
             // Offset per asteroid and axis, in tiles: a hash of the id
             var oa = Hash01(id, u) * tile;
             var ob = Hash01(id, v) * tile;
-            var a0 = center.GetDim(u) + oa - half.X;
-            var a1 = center.GetDim(u) + oa + half.X;
-            var b0 = center.GetDim(v) + ob - half.Y;
-            var b1 = center.GetDim(v) + ob + half.Y;
+            float a0,
+                a1,
+                b0,
+                b1;
+            DetailSpan(id, center, face, half, out a0, out a1, out b0, out b1);
             var axisU = ClientShape.Axis[u];
             var axisV = ClientShape.Axis[v];
             var plane = center - axisU * center.GetDim(u) - axisV * center.GetDim(v);
