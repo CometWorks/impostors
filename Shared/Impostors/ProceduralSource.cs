@@ -64,13 +64,6 @@ public sealed class ProceduralSource : ImpostorSource, IDisposable
     // them up to ObjectMaxDistanceInClusterMax (1500 m) plus their sizes from the cluster's seed
     private const double ClusterSpill = 4000;
 
-    // The finest level costs about 90% of a build's time and bytes (84 of 89 ms CPU, 5000 to
-    // 8000 of 6000 to 9000 quads for a 1024 m asteroid). Far asteroids never show it, so it is
-    // built only for one wanted at more than this many cells across: 40 pixels, a 1024 m
-    // asteroid within about 34 km, or zoomed. Otherwise it waits until a pick wants it.
-    internal const double FineCells = 16;
-    private const double CellsPerPixel = 1 / 2.5;
-
     // A pass stops generating cells after this long and hands over what it found, the next
     // pass goes on, so the first impostors come while the viewer's cells are generated
     private static readonly long PassBudget = Stopwatch.Frequency / 5;
@@ -560,8 +553,6 @@ public sealed class ProceduralSource : ImpostorSource, IDisposable
         var smooth = config.AsteroidSmoothNormals;
         var generator = MySession.Static.Settings.VoxelGeneratorVersion;
         var generatorSeed = useGeneratorSeed ? seed.GeneratorSeed : 0;
-        var maxLod = entry.Finer || entry.Pixels * CellsPerPixel > FineCells ? 64 : 32;
-        entry.Capped = maxLod < 64;
 
         // The seed decides the voxels, so it stands for them: a cache hit reads none. The
         // game's version is in it, as an update may change the generator.
@@ -573,7 +564,6 @@ public sealed class ProceduralSource : ImpostorSource, IDisposable
         input.Add(seed.Size);
         input.Add(seed.StorageSize);
         input.Add((int)MyFinalBuildConstants.APP_VERSION);
-        input.Add(maxLod);
 
         return build =>
         {
@@ -596,8 +586,7 @@ public sealed class ProceduralSource : ImpostorSource, IDisposable
                 colors,
                 occluded,
                 smooth,
-                reuse: false,
-                maxLod
+                reuse: false
             );
         };
     }

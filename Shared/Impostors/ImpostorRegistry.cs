@@ -171,9 +171,8 @@ public sealed class ImpostorRegistry
         ForgetDeleted();
         Apply();
 
-        // Missing shapes first, and missing finer levels, the largest of them on a player's
-        // screen first, so the near ones before the far ones of the same size, then the stale
-        // ones that waited longest
+        // Missing shapes first, the largest of them on a player's screen first, so the near
+        // ones before the far ones of the same size, then the stale ones that waited longest
         due = entries
             .Values.Where(e => Due(e, now))
             .OrderBy(e => !Missing(e))
@@ -205,7 +204,7 @@ public sealed class ImpostorRegistry
         && !e.Source.Remote
         && e.Born > LoadScans;
 
-    private static bool Missing(ImpostorEntry e) => e.Shapes == null || e.Finer;
+    private static bool Missing(ImpostorEntry e) => e.Shapes == null;
 
     private bool Due(ImpostorEntry e, double now) =>
         e.Wanted
@@ -289,7 +288,6 @@ public sealed class ImpostorRegistry
         try
         {
             work = entry.Source.PrepareBuild(entry);
-            entry.Finer = false;
         }
         catch (Exception e)
         {

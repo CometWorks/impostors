@@ -381,8 +381,7 @@ public sealed class VoxelSource : ImpostorSource, IDisposable
     }
 
     // Background thread. With reuse the voxels read are hashed and the same voxels take the
-    // shapes built before; without it the caller hashed what decides the voxels already. Levels
-    // finer than maxLod are left out.
+    // shapes built before; without it the caller hashed what decides the voxels already.
     internal static byte[][] Build(
         ShapeBuild build,
         IMyStorage storage,
@@ -391,16 +390,12 @@ public sealed class VoxelSource : ImpostorSource, IDisposable
         Vector3I[] colors,
         bool occluded,
         bool smooth,
-        bool reuse = true,
-        int maxLod = 64
+        bool reuse = true
     )
     {
         // The voxels of every level first: they are what the shapes are built from, and the
         // same voxels reuse the shapes built before
-        var levels = VoxelShapes
-            .Levels(size)
-            .Where(l => ImpostorEntry.Lods[l.index] <= maxLod)
-            .ToList();
+        var levels = VoxelShapes.Levels(size);
         var contents = new byte[levels.Count][];
         var materials = new byte[levels.Count][];
         var input = InputHash.Start((byte)ImpostorKind.Voxel);

@@ -36,6 +36,11 @@ public sealed class ImpostorService : IDisposable
     // showed as blocks a dozen pixels wide on a 2880 pixel wide screen.
     private const double MinFitScale = 1;
 
+    // The finest level a client that picks its asteroids gets of a far one, and the cells
+    // across an asteroid needs to get them all (Streamed)
+    private const byte FarLod = 32;
+    private const double NearCells = 16;
+
     // Zoomed views beyond this are treated as this much, finer levels give nothing more
     private const double MaxZoom = 32;
 
@@ -133,6 +138,11 @@ public sealed class ImpostorService : IDisposable
         public int MaxWaiting;
         public int MaxSqueezed;
         public int MaxLeftOut;
+
+        // Of the last pick: the asteroids in range the client picks itself, and how many of
+        // them it lacks levels of
+        public int ClientPicked;
+        public int ClientMissing;
 
         // Shape bytes this player may still get, negative after a shape larger than what was
         // left: the next seconds pay that off
@@ -610,7 +620,8 @@ public sealed class ImpostorService : IDisposable
                 + $"{viewer.Removed} removed, {viewer.Restored} from the client's store, {viewer.FromDisk} from its disk cache "
                 + $"({viewer.Store.Count} stored, {viewer.Store.Bytes / 1024} KB), {viewer.MaxWaiting} waiting at most, "
                 + $"{viewer.Sent.Count} shown, {viewer.MaxSqueezed} squeezed and {viewer.MaxLeftOut} procedural ones left out "
-                + "for the quad budget at most; "
+                + $"for the quad budget at most, {viewer.ClientPicked} asteroids picked by the client, "
+                + $"{viewer.ClientMissing} of them missing levels; "
                 + $"{viewer.Chunks.ChunksSent} chunks ({viewer.Chunks.BytesSent / 1024} KB), {viewer.Chunks.ResentChunks} of them again "
                 + $"on {viewer.Resends} requests, {viewer.Wholes} whole shapes resent, {viewer.Obsolete} requests for old versions, "
                 + $"{viewer.Chunks.Queued} shapes queued"
@@ -1052,8 +1063,9 @@ public sealed class ImpostorService : IDisposable
         var candidates =
             new List<(ImpostorEntry entry, double pixels, double zoom, double distance)>();
         var held = new HashSet<long>();
-        var notices = new List<ImpostorEntry>();
+        var notices = new List<(ImpostorEntry entry, int levels)>();
         var asteroids = new HashSet<long>();
+        var clientPicked = 0;
         foreach (var entry in registry.Entries)
         {
             var radius = entry.WorldAabb.HalfExtents.Length();
@@ -1061,7 +1073,8 @@ public sealed class ImpostorService : IDisposable
 
             // The client picks the asteroid's level itself, by the same range and MinPixels it
             // got with the Welcome. It needs nothing from us while it has the current version at
-            // every level, from its pack or its cache; otherwise all levels go at once.
+            // the levels it may show, from its pack or its cache; otherwise those go at once
+            // (see Streamed).
             if (viewer.PicksAsteroids && viewer.OnDisk != null && entry.Kind == ImpostorKind.Voxel)
             {
                 asteroids.Add(entry.Id);
@@ -1073,22 +1086,19 @@ public sealed class ImpostorService : IDisposable
                     continue;
                 entry.Wanted = true;
                 entry.Viewed = true;
-                entry.Pixels = Math.Max(
-                    entry.Pixels,
-                    2 * radius / Math.Max(distance, 1) * PixelsPerRadian
-                );
-
-                // A procedural one built without level 64 gets it once it is near enough to
-                // want more than FineCells (ProceduralSource.PrepareBuild): the client picks
-                // from the levels it got
-                if (
-                    entry.Capped
-                    && !entry.Building
-                    && entry.Pixels * CellsPerPixel > ProceduralSource.FineCells
-                )
-                    entry.Finer = true;
-                if (entry.Shapes != null && Built(entry) > 0 && !HasAll(viewer, entry))
-                    notices.Add(entry);
+                var diameter = 2 * radius / Math.Max(distance, 1) * PixelsPerRadian;
+                entry.Pixels = Math.Max(entry.Pixels, diameter);
+                clientPicked++;
+                if (entry.Shapes == null || Built(entry) == 0)
+                    continue;
+                var zoomed =
+                    viewer.Zoom > 1
+                    && InView(viewer, entry.WorldAabb.Center - viewer.Eye, distance, radius)
+                        ? viewer.Zoom
+                        : 1;
+                var levels = Streamed(entry, diameter * zoomed);
+                if (!HasAll(viewer, entry, levels))
+                    notices.Add((entry, levels));
                 continue;
             }
             if (viewer.Mismatch && entry.Kind == ImpostorKind.Voxel)
@@ -1206,8 +1216,6 @@ public sealed class ImpostorService : IDisposable
                 continue;
 
             var (index, picked, tint) = fit[i];
-            if (entry.Capped && !entry.Building && ImpostorEntry.Lods[index] < picked)
-                entry.Finer = true;
             if (isHeld && sent.Version == entry.Version)
                 index = Math.Max(index, entry.ShapeIndex(sent.Lod));
             // A new impostor gets a level the client has, or a small one while the player is
@@ -1293,11 +1301,13 @@ public sealed class ImpostorService : IDisposable
             sent.Velocity = state.Velocity;
         }
 
-        // Changed asteroids of a client that picks them itself: a state and every level, the
-        // nearest first, while it has shape credit
+        // Changed asteroids of a client that picks them itself: a state and the levels it may
+        // show, the nearest first, while it has shape credit. Those it has go as references.
+        viewer.ClientPicked = clientPicked;
+        viewer.ClientMissing = notices.Count;
         foreach (
-            var entry in notices.OrderBy(e =>
-                Vector3D.DistanceSquared(viewer.Eye, e.WorldAabb.Center)
+            var (entry, built) in notices.OrderBy(e =>
+                Vector3D.DistanceSquared(viewer.Eye, e.entry.WorldAabb.Center)
             )
         )
         {
@@ -1306,7 +1316,6 @@ public sealed class ImpostorService : IDisposable
                 viewer.Waiting++;
                 continue;
             }
-            var built = Built(entry);
             for (var index = 0; index < built; index++)
             {
                 var shape = entry.Shapes[index];
@@ -1377,9 +1386,9 @@ public sealed class ImpostorService : IDisposable
     }
 
     // The client's disk cache or pack has every level of the entry's current version
-    private static bool HasAll(Viewer viewer, ImpostorEntry entry)
+    private static bool HasAll(Viewer viewer, ImpostorEntry entry, int levels)
     {
-        for (var index = 0; index < Built(entry); index++)
+        for (var index = 0; index < levels; index++)
         {
             if (!OnDisk(viewer, entry, index))
                 return false;
@@ -1388,6 +1397,21 @@ public sealed class ImpostorService : IDisposable
     }
 
     // The entry's levels built so far, coarse to fine
+    // How many levels, coarsest first, a client that picks its asteroids gets of this one: up
+    // to FarLod, and all once it is near enough to want more than NearCells across, half the
+    // size level 64 is picked at. Level 64 is most of an asteroid's bytes (5000 to 8000 of 6000
+    // to 9000 quads for a 1024 m one) and a far one never shows it (SE-2173).
+    private static int Streamed(ImpostorEntry entry, double diameter)
+    {
+        var built = Built(entry);
+        if (diameter * CellsPerPixel > NearCells)
+            return built;
+        var levels = 1;
+        while (levels < built && entry.Shapes[levels][0] <= FarLod)
+            levels++;
+        return levels;
+    }
+
     private static int Built(ImpostorEntry entry)
     {
         var count = 0;

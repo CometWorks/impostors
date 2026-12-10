@@ -1101,9 +1101,11 @@ gap without creating entities:
   distance of the replication center (less `ReplicationMargin`), so the server holds an
   impostor there only while the client's asteroid streams in. The client hides it once it
   draws, as it does for any asteroid.
-- Levels: a client that picks its asteroids (see "Client-picked asteroids") gets every level
-  built, so level 32 and coarser of each, and level 64 of those near enough to want more than
-  level 16 (`Finer` from the client-picked path too), and fits them to its view.
+- Levels: a client that picks its asteroids (see "Client-picked asteroids") fits them to its
+  view from the levels it has. The server sends levels up to 32 of each, and level 64 only of
+  one near enough to want more than 16 cells across (`Streamed`, 40 pixels: a 1024 m asteroid
+  within about 34 km, or one zoomed in on). That holds for every client-picked asteroid, also
+  a mined one whose new version goes to every client.
 - Quad budget, for an older mod the server picks for: a field gives a player thousands of them, and squeezed evenly into
   `MaxQuadsPerFrame` (see "Levels" above) 4000 came out at about 4 quads each: boxes of
   level 2 a few dozen pixels wide on a 2880 pixel wide screen. So before the even squeeze
@@ -1119,13 +1121,12 @@ gap without creating entities:
   asteroid settings, the generator version, the seed, the size, the finest level and the
   game version, so a cache hit reads no voxels. The shape cache keeps them by entity id like
   the others.
-- Finest level: level 64 is about 90% of an asteroid's build (84 of 89 ms CPU for a 1024 m
-  one) and of its bytes, and far asteroids never show it. With it, 4000 asteroids took 552 MB
-  of the shape cache and 41 ms CPU each (median). So it is built only for an asteroid wanted
-  at more than 16 cells across at the last picks (40 pixels: a 1024 m asteroid within about
-  34 km, or one zoomed in on); the others stop at level 32 (`ImpostorEntry.Capped`). When a
-  pick wants level 64 of a capped one (`Finer`), it is built again within 5 seconds, like a
-  missing shape, with all levels. That took the 4000 to 130 MB and 16 ms CPU each.
+- All levels at once: level 64 is about 90% of an asteroid's build (84 of 89 ms CPU for a
+  1024 m one) and of its bytes, and far asteroids never show it. Built only for the near
+  ones, the 4000 took 130 MB of the shape cache and 16 ms CPU each instead of 552 MB and
+  41 ms, but each asteroid that came near was built a second time, and a client got its
+  levels twice. Now each is built once with every level and cached; what saves the bytes is
+  that a far one's level 64 isn't sent (see "Levels" above).
 - Building order: missing shapes go by their largest diameter on any player's screen at the
   last picks (`ImpostorEntry.Pixels`), then by radius, so near ones come before far ones of
   the same size. That holds for grids and saved asteroids too.

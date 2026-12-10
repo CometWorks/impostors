@@ -43,10 +43,6 @@ public sealed class ImpostorEntry
     // are built first
     public double Pixels;
 
-    // The source built only the coarser levels it can (ProceduralSource), and a pick wanted a
-    // finer one since: built again soon, with it
-    public bool Capped;
-    public bool Finer;
     public bool Building;
     public double LastBuild = double.NegativeInfinity;
     public int LastSeen;
