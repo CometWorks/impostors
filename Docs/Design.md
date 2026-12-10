@@ -1096,6 +1096,14 @@ gap without creating entities:
   distance of the replication center (less `ReplicationMargin`), so the server holds an
   impostor there only while the client's asteroid streams in. The client hides it once it
   draws, as it does for any asteroid.
+- Quad budget: a field gives a player thousands of them, and squeezed evenly into
+  `MaxQuadsPerFrame` (see "Levels" above) 4000 came out at about 4 quads each: boxes of
+  level 2 a few dozen pixels wide on a 2880 pixel wide screen. So before the even squeeze
+  takes anything below a quarter of its on-screen size (two levels under the wanted one),
+  the smallest procedural ones on screen are left out (`LeaveOutProcedural`). In the Empty
+  World 1848 of 4000 stayed. Saved asteroids and grids keep the even squeeze. The per-player minute line
+  counts both, the most in one pick: those squeezed below a quarter and the procedural ones
+  left out.
 - Build: on a build thread, `MyCompositeShapeProvider.CreateAsteroidShape` under the seed the
   game generates it with (`GetObjectIdSeed`), in a `MyOctreeStorage` of its size. The storage
   is read like a real asteroid's (see "Asteroids"). The content hash is the seed's: the

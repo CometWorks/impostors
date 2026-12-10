@@ -33,6 +33,9 @@ Checks:
 - off: nothing procedural built or shown
 - cold and warm: at least MIN_SHOWN procedural impostors shown, and every asteroid the game
   generated near the player sits where the source put it (its self-check in the log)
+- cold and warm: none drawn coarser than for a quarter of its size to fit the client's quad
+  budget, the smallest procedural ones are left out instead; squeezed evenly, thousands of
+  them came out as boxes of level 2
 - cold against warm, when both ran: building in the background adds no hitches, the 99th
   percentile of the update frames at most P99_SLACK ms higher and no more frames over 50 ms
   than OVER50_SLACK more
@@ -144,6 +147,9 @@ def log_numbers(text: str, start: float) -> dict:
         r"Impostors of player \d+ in the last minute: [^\n]* (\d+) shown", text
     )
     placed = re.findall(r"(\d+) placed as the game placed them, (\d+) not", text)
+    budget = re.findall(
+        r"(\d+) squeezed and (\d+) procedural ones left out for the quad budget", text
+    )
     return {
         "built": len(built),
         "cached": len(cached),
@@ -157,6 +163,8 @@ def log_numbers(text: str, start: float) -> dict:
         "shown": int(shown[-1]) if shown else 0,
         "placed": int(placed[-1][0]) if placed else 0,
         "misplaced": int(placed[-1][1]) if placed else 0,
+        "squeezed": max((int(b[0]) for b in budget), default=-1),
+        "left_out": max((int(b[1]) for b in budget), default=-1),
         "stats": re.findall(r"Procedural asteroids in the last minute: [^\n]*", text)
         + re.findall(r"Impostors of player \d+ in the last minute: [^\n]*", text),
         "errors": re.findall(
@@ -265,7 +273,7 @@ def summary(results: dict) -> None:
             f"over50={u.get('over50', 0):.0f}; render n={rd.get('n', 0):.0f} p50={rd.get('p50', 0)} "
             f"p99={rd.get('p99', 0)} max={rd.get('max', 0)}; procedural shown={r['shown']}, "
             f"built={r['built']} (median {median} ms CPU), from the cache={r['cached']}, "
-            f"ready after {r['ready_s']} s; RSS {r['rss_gib']} GiB"
+            f"left out for the quad budget={r['left_out']}, ready after {r['ready_s']} s; RSS {r['rss_gib']} GiB"
         )
         for line in r["stats"]:
             print(f"  {line}")
@@ -290,6 +298,11 @@ def checks(results: dict) -> None:
             f"{phase}: placed where the game places them",
             r["placed"] > 0 and r["misplaced"] == 0,
             f"{r['placed']} match, {r['misplaced']} differ",
+        )
+        check(
+            f"{phase}: none squeezed below a quarter of its size",
+            r["squeezed"] == 0,
+            f"{r['squeezed']} squeezed, {r['left_out']} left out at most",
         )
         check(
             f"{phase}: no update frame over 100 ms",

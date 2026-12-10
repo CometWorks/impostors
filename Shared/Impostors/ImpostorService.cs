@@ -31,6 +31,10 @@ public sealed class ImpostorService : IDisposable
     // Cells per on-screen pixel of an impostor's diameter, about one cell per 2.5 pixels
     private const double CellsPerPixel = 1 / 2.5;
 
+    // Drawn for at least a quarter of their on-screen size, two levels under the wanted one,
+    // before procedural asteroids are left out for the quad budget (LeaveOutProcedural)
+    private const double MinFitScale = 0.25;
+
     // Zoomed views beyond this are treated as this much, finer levels give nothing more
     private const double MaxZoom = 32;
 
@@ -126,6 +130,8 @@ public sealed class ImpostorService : IDisposable
         public int Restored;
         public int FromDisk;
         public int MaxWaiting;
+        public int MaxSqueezed;
+        public int MaxLeftOut;
 
         // Shape bytes this player may still get, negative after a shape larger than what was
         // left: the next seconds pay that off
@@ -602,7 +608,8 @@ public sealed class ImpostorService : IDisposable
                 + $"{viewer.Shapes} shapes ({viewer.ShapeBytes / 1024} KB), {viewer.States} states, "
                 + $"{viewer.Removed} removed, {viewer.Restored} from the client's store, {viewer.FromDisk} from its disk cache "
                 + $"({viewer.Store.Count} stored, {viewer.Store.Bytes / 1024} KB), {viewer.MaxWaiting} waiting at most, "
-                + $"{viewer.Sent.Count} shown; "
+                + $"{viewer.Sent.Count} shown, {viewer.MaxSqueezed} squeezed and {viewer.MaxLeftOut} procedural ones left out "
+                + "for the quad budget at most; "
                 + $"{viewer.Chunks.ChunksSent} chunks ({viewer.Chunks.BytesSent / 1024} KB), {viewer.Chunks.ResentChunks} of them again "
                 + $"on {viewer.Resends} requests, {viewer.Wholes} whole shapes resent, {viewer.Obsolete} requests for old versions, "
                 + $"{viewer.Chunks.Queued} shapes queued"
@@ -623,6 +630,8 @@ public sealed class ImpostorService : IDisposable
         viewer.Restored = 0;
         viewer.FromDisk = 0;
         viewer.MaxWaiting = 0;
+        viewer.MaxSqueezed = 0;
+        viewer.MaxLeftOut = 0;
     }
 
     private void TryUpdateViewer(Viewer viewer)
@@ -1140,6 +1149,8 @@ public sealed class ImpostorService : IDisposable
             .ThenByDescending(c => c.pixels * c.zoom)
             .Take(config.MaxImpostorsPerPlayer)
             .ToList();
+        var tints = Tints(viewer, shown, zones);
+        LeaveOutProcedural(viewer, shown, tints, held);
         var shownIds = new HashSet<long>(shown.Select(c => c.entry.Id));
 
         var removed = viewer.Sent.Keys.Where(id => !shownIds.Contains(id)).ToList();
@@ -1165,7 +1176,7 @@ public sealed class ImpostorService : IDisposable
         // The local player's shapes don't go over the network, they never wait
         if (viewer.Local)
             viewer.ShapeCredit = int.MaxValue;
-        var fit = FitLevels(viewer, shown, zones, held);
+        var fit = FitLevels(viewer, shown, tints, held);
         for (var i = 0; i < shown.Count; i++)
         {
             var (entry, pixels, zoom, distance) = shown[i];
@@ -1403,17 +1414,10 @@ public sealed class ImpostorService : IDisposable
     private List<(int index, byte picked, Color tint)> FitLevels(
         Viewer viewer,
         List<(ImpostorEntry entry, double pixels, double zoom, double distance)> shown,
-        List<ZoneVolume?> zones,
+        List<Color> tints,
         HashSet<long> held
     )
     {
-        var tints = shown
-            .Select(c =>
-                c.entry.Kind == ImpostorKind.SafeZone
-                    ? default
-                    : ZoneTint(zones, c.entry, viewer.Eye)
-            )
-            .ToList();
         var fit = Levels(viewer, shown, tints, held, 1, out var quads);
         if (quads <= config.MaxQuadsPerFrame)
             return fit;
@@ -1435,7 +1439,82 @@ public sealed class ImpostorService : IDisposable
                 high = scale;
             }
         }
+
+        // Counted for the log: the ones drawn coarser than for a quarter of their size
+        var squeezed = 0;
+        for (var i = 0; i < shown.Count; i++)
+        {
+            var (entry, pixels, zoom, _) = shown[i];
+            if (
+                entry.Shapes != null
+                && best[i].index
+                    < entry.ShapeIndex(PickLod(pixels * zoom * MinFitScale, 0, entry.Kind))
+            )
+                squeezed++;
+        }
+        viewer.MaxSqueezed = Math.Max(viewer.MaxSqueezed, squeezed);
         return best;
+    }
+
+    // The tint of each shown impostor, see ZoneTint
+    private static List<Color> Tints(
+        Viewer viewer,
+        List<(ImpostorEntry entry, double pixels, double zoom, double distance)> shown,
+        List<ZoneVolume?> zones
+    )
+    {
+        return shown
+            .Select(c =>
+                c.entry.Kind == ImpostorKind.SafeZone
+                    ? default
+                    : ZoneTint(zones, c.entry, viewer.Eye)
+            )
+            .ToList();
+    }
+
+    // The smallest procedural asteroids make room when the rest would be drawn for less than
+    // MinFitScale of their size (SE-2173). A field gives a player thousands of them, which
+    // squeezed evenly into the client's MaxQuadsPerFrame come out as boxes of level 2 a few
+    // dozen pixels wide. A procedural asteroid left out is one the world has no entity for,
+    // so its loss is a few small dots; saved asteroids and grids keep the even squeeze.
+    private void LeaveOutProcedural(
+        Viewer viewer,
+        List<(ImpostorEntry entry, double pixels, double zoom, double distance)> shown,
+        List<Color> tints,
+        HashSet<long> held
+    )
+    {
+        if (!shown.Any(c => c.entry.Source.Procedural))
+            return;
+        var levels = Levels(viewer, shown, tints, held, MinFitScale, out var quads);
+        if (quads <= config.MaxQuadsPerFrame)
+            return;
+
+        // Shown is sorted by size, the smallest last
+        var leave = new bool[shown.Count];
+        var left = 0;
+        for (var i = shown.Count - 1; i >= 0 && quads > config.MaxQuadsPerFrame; i--)
+        {
+            var (entry, _, zoom, _) = shown[i];
+            if (!entry.Source.Procedural || entry.Shapes == null || held.Contains(entry.Id))
+                continue;
+            if (viewer.Zoom <= 1 || zoom > 1)
+                quads -= QuadCount(entry.Shapes[levels[i].index]) / 2;
+            leave[i] = true;
+            left++;
+        }
+        var kept = 0;
+        for (var i = 0; i < shown.Count; i++)
+        {
+            if (leave[i])
+                continue;
+            shown[kept] = shown[i];
+            tints[kept] = tints[i];
+            kept++;
+        }
+        shown.RemoveRange(kept, shown.Count - kept);
+        tints.RemoveRange(kept, tints.Count - kept);
+        viewer.MaxLeftOut = Math.Max(viewer.MaxLeftOut, left);
     }
 
     // The levels for a screen this many times the size, without the hysteresis when it is
