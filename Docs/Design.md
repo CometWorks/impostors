@@ -561,18 +561,21 @@ asteroids' levels itself, every time it would pick early ones, and keeps doing s
 server's Welcome. Its Hello says so (a fifth byte).
 
 - The server sends such a client nothing for an asteroid whose current version its Inventory
-  (pack and cache) has at every level built. It still builds or takes from the pack the
+  (pack and cache) has at every level it may show (see "Levels" under "Procedural asteroids"). It still builds or takes from the pack the
   asteroids within the range and `MinPixels`, to learn their versions.
 - An asteroid whose version the client lacks at some level (cut, mined, built with other
-  settings than the pack) gets one state and all of its levels in one go, the nearest first,
-  while the player has shape credit. Levels the client's cache has go as 14 byte references.
-  The client caches them with the state and shows that version from then on, the old one until
+  settings than the pack) gets the levels it lacks and a state, while the player has shape
+  credit: the coarsest missing level of every such asteroid first, the nearest first, then
+  the next level of every one (SE-2173). Sent depth first, all levels of the nearest ones
+  before any of the rest, 4022 of 4050 procedural asteroids still had no level after two
+  minutes at the default 32 KB/s; level 2 of all of them is about 300 KB. The client caches
+  them with the state and shows that version from then on, the old one until
   the levels it picks have arrived. The next join takes it from the cache, and the server sends
   nothing for it.
 - An asteroid deleted from the world gets a Remove, as the client's pack still has it.
 - Grids, safe zones, and clients without the cache keep the server-picked path. Since
   SE-2173 a client without the pack picks its asteroids too: the server sends it every
-  asteroid's levels once, nearest first, into its cache. Picked by the server, the
+  asteroid's levels once, coarsest first, into its cache. Picked by the server, the
   procedural asteroids beyond the view distance all counted against the quad budget, also
   those behind the player, and 4000 of them came out as boxes of level 2.
 - Offline and on a lobby host the local renderer picks its asteroids the same way (SE-740),
@@ -585,7 +588,9 @@ server's Welcome. Its Hello says so (a fifth byte).
 - The quad budget: the client fits its asteroids into `MaxQuadsPerFrame` less half the quads
   of the server's impostors in view, as for the early ones; the server's own fit no longer
   counts them. See "Client-picked levels" below.
-- `stats.txt` adds `picks`, `notices` and `noticelevels`.
+- `stats.txt` adds `picks`, `notices` and `noticelevels`. The server's per-player minute line
+  counts the asteroids the client picks, how many of them lack levels it may show, and how
+  many have none yet.
 
 ### A server that forgot the client (SE-1097)
 
