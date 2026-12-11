@@ -144,6 +144,9 @@ public sealed class ImpostorService : IDisposable
         public int ClientPicked;
         public int ClientMissing;
 
+        // Of those, the ones without any level yet after the pick
+        public int ClientEmpty;
+
         // Shape bytes this player may still get, negative after a shape larger than what was
         // left: the next seconds pay that off
         public int ShapeCredit;
@@ -622,7 +625,7 @@ public sealed class ImpostorService : IDisposable
                 + $"({viewer.Store.Count} stored, {viewer.Store.Bytes / 1024} KB), {viewer.MaxWaiting} waiting at most, "
                 + $"{viewer.Sent.Count} shown, {viewer.MaxSqueezed} squeezed and {viewer.MaxLeftOut} procedural ones left out "
                 + $"for the quad budget at most, {viewer.ClientPicked} asteroids picked by the client, "
-                + $"{viewer.ClientMissing} of them missing levels; "
+                + $"{viewer.ClientMissing} of them missing levels, {viewer.ClientEmpty} without any; "
                 + $"{viewer.Chunks.ChunksSent} chunks ({viewer.Chunks.BytesSent / 1024} KB), {viewer.Chunks.ResentChunks} of them again "
                 + $"on {viewer.Resends} requests, {viewer.Wholes} whole shapes resent, {viewer.Obsolete} requests for old versions, "
                 + $"{viewer.Chunks.Queued} shapes queued"
@@ -1302,36 +1305,54 @@ public sealed class ImpostorService : IDisposable
             sent.Velocity = state.Velocity;
         }
 
-        // Changed asteroids of a client that picks them itself: a state and the levels it may
-        // show, the nearest first, while it has shape credit. Those it has go as references.
+        // Asteroids a client that picks them itself lacks levels of: the coarsest missing level
+        // of every one first, the nearest first, then the next level of every one, while it has
+        // shape credit, and a state of each that got one. Level 2 of 4000 procedural asteroids is
+        // about 300 KB, 10 seconds of the default credit: depth first, all levels of the nearest
+        // ones before any of the rest, they took minutes to show (SE-2173).
         viewer.ClientPicked = clientPicked;
         viewer.ClientMissing = notices.Count;
-        foreach (
-            var (entry, built) in notices.OrderBy(e =>
-                Vector3D.DistanceSquared(viewer.Eye, e.entry.WorldAabb.Center)
-            )
-        )
+        var ordered = notices
+            .OrderBy(n => Vector3D.DistanceSquared(viewer.Eye, n.entry.WorldAabb.Center))
+            .ToList();
+        var finest = new int[ordered.Count];
+        var deepest = ordered.Count == 0 ? 0 : ordered.Max(n => n.levels);
+        for (var index = 0; index < deepest && viewer.ShapeCredit > 0; index++)
         {
-            if (viewer.ShapeCredit <= 0)
+            for (var i = 0; i < ordered.Count && viewer.ShapeCredit > 0; i++)
             {
-                viewer.Waiting++;
-                continue;
-            }
-            for (var index = 0; index < built; index++)
-            {
-                var shape = entry.Shapes[index];
-                if (OnDisk(viewer, entry, index))
-                {
-                    viewer.FromDisk++;
-                    shapes.Add((entry, shape, true));
+                var (entry, levels) = ordered[i];
+                if (index >= levels || Has(viewer, entry, index))
                     continue;
-                }
+                var shape = entry.Shapes[index];
                 viewer.ShapeCredit -= shape.Length;
                 viewer.Shapes++;
                 viewer.ShapeBytes += shape.Length;
                 shapes.Add((entry, shape, false));
+                finest[i] = index + 1;
             }
-            states.Add(entry.State(entry.Shapes[built - 1][0]));
+        }
+        viewer.ClientEmpty = 0;
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var (entry, levels) = ordered[i];
+            if (finest[i] == 0)
+            {
+                viewer.Waiting++;
+                if (!Has(viewer, ordered[i].entry, 0))
+                    viewer.ClientEmpty++;
+                continue;
+            }
+            var lod = finest[i] - 1;
+            for (var index = levels - 1; index > lod; index--)
+            {
+                if (Has(viewer, entry, index))
+                {
+                    lod = index;
+                    break;
+                }
+            }
+            states.Add(entry.State(entry.Shapes[lod][0]));
         }
 
         // Deleted from the world: the client still has the asteroid in its pack or cache

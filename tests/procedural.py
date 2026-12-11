@@ -35,7 +35,10 @@ Checks:
   client's (the client picks its asteroids' levels by its view, the server sends it levels up
   to 32 of each and 64 of the near ones), and every asteroid the game generated near the
   player sits where the source put it (its self-check in the log)
-- warm: the client has the levels it may show of every asteroid it picks
+- warm: the client has at least the coarsest level of every asteroid it picks, and offline
+  every level it may show. Over the network the finer levels take longer: all the levels it
+  may show of 4000 asteroids are tens of MB at ShapeBytesPerSecond (32 KB/s), coarsest
+  first; the count still missing is printed
 - cold and warm: none drawn coarser than its on-screen size wants to fit the client's quad
   budget, the smallest procedural ones are left out instead; squeezed evenly, thousands of
   them came out as boxes of level 2
@@ -151,7 +154,8 @@ def log_numbers(text: str, start: float) -> dict:
     )
     placed = re.findall(r"(\d+) placed as the game placed them, (\d+) not", text)
     picked = re.findall(
-        r"(\d+) asteroids picked by the client, (\d+) of them missing levels", text
+        r"(\d+) asteroids picked by the client, (\d+) of them missing levels, (\d+) without",
+        text,
     )
     budget = re.findall(
         r"(\d+) squeezed and (\d+) procedural ones left out for the quad budget", text
@@ -169,6 +173,7 @@ def log_numbers(text: str, start: float) -> dict:
         "shown": (int(shown[-1]) if shown else 0)
         + (int(picked[-1][0]) if picked else 0),
         "missing_levels": int(picked[-1][1]) if picked else -1,
+        "without_levels": int(picked[-1][2]) if picked else -1,
         "placed": int(placed[-1][0]) if placed else 0,
         "misplaced": int(placed[-1][1]) if placed else 0,
         "squeezed": max((int(b[0]) for b in budget), default=-1),
@@ -309,10 +314,16 @@ def checks(results: dict) -> None:
         )
         if phase == "warm":
             check(
-                "warm: the client has the levels of every asteroid it picks",
-                r["missing_levels"] == 0,
-                f"{r['missing_levels']} missing",
+                "warm: the client has a level of every asteroid it picks",
+                r["without_levels"] == 0,
+                f"{r['without_levels']} without any, {r['missing_levels']} missing levels",
             )
+            if not SERVER_MODE:
+                check(
+                    "warm: offline the client has every level it may show",
+                    r["missing_levels"] == 0,
+                    f"{r['missing_levels']} missing levels",
+                )
         check(
             f"{phase}: none squeezed below the level its size wants",
             r["squeezed"] == 0,
