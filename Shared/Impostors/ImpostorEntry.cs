@@ -38,6 +38,11 @@ public sealed class ImpostorEntry
 
     // Some player of this server gets this impostor
     public bool Viewed;
+
+    // Its largest diameter on a player's screen at the last picks, pixels: the larger ones
+    // are built first
+    public double Pixels;
+
     public bool Building;
     public double LastBuild = double.NegativeInfinity;
     public int LastSeen;
@@ -115,6 +120,10 @@ public abstract class ImpostorSource
 
     // Entries of other servers (cluster nodes): never replicated to this server's players
     public virtual bool Remote => false;
+
+    // Procedural asteroids nobody edited: every client generates those within its view
+    // distance itself, nobody else has them (ProceduralSource)
+    public virtual bool Procedural => false;
 
     // Game thread: adds, updates and refreshes this source's entries through the registry
     public abstract void Scan(ImpostorRegistry registry);

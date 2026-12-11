@@ -11,6 +11,7 @@ The file is read only when the server starts, so changes take effect after a res
 | `Asteroids` | true | Impostors of asteroids, see [Asteroids](Asteroids.md) |
 | `AsteroidOcclusion` | true | Darkens pits and crevices of asteroid impostors, doubles their build time |
 | `AsteroidSmoothNormals` | true | Shades asteroid impostors along the rock's surface; off, along their cells, which makes the coarse levels look like lit blocks |
+| `ProceduralAsteroids` | true | Procedural asteroids nobody edited get impostors beyond the view distance, built from the world's seed, see [Asteroids](Asteroids.md#what-gets-one) |
 | `SafeZones` | true | Impostors of enabled safe zones, see [Safe zones](SafeZones.md) |
 | `SafeZoneLowerLevel` | false | Grids and asteroids inside a safe zone get one level of detail lower, see [Safe zones](SafeZones.md#grids-and-asteroids-inside-a-zone) |
 | `MinBlocks` | 8 | Grid groups with fewer blocks are not shown |
@@ -44,8 +45,10 @@ Notes:
   the ones too small to see.
 - `MaxQuadsPerFrame` is the clients' budget, sent by the server. The game draws at most 32768
   billboards per frame for every effect (thruster flames, glare, tracers), so leave room for
-  them. The server picks levels whose quads fit the budget together, and the client keeps the
-  largest impostors on screen in its view within it. How the value gets there:
+  them. The server picks the grids' levels to fit the budget together, and the client keeps
+  the largest impostors on screen in its view within it. A client with the disk cache, and the
+  local player, pick the asteroids' levels themselves from what they got, fitting those in
+  view into the budget the server's impostors in view leave. How the value gets there:
   - When a client joins, the mod says hello and the server answers with a Welcome that
     carries `MaxQuadsPerFrame`. The mod takes it, capped at 32768.
   - The mod says hello every 30 seconds and every Welcome carries the value again, which

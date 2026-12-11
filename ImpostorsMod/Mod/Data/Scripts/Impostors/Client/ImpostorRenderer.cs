@@ -197,8 +197,8 @@ namespace Impostors
         // For stats.txt: the tick the last shape arrived, inline or in chunks
         private int lastShapeTick = -1;
 
-        // The shapes of earlier sessions on disk; for the local player with a pack one in memory
-        // for the changed asteroids, otherwise null. Caching what it gets once the Inventory
+        // The shapes of earlier sessions on disk; for the local player one in memory for the
+        // asteroids the pack doesn't have, otherwise null. Caching what it gets once the Inventory
         // went out.
         private ShapeCache cache;
         private bool caching;
@@ -471,14 +471,15 @@ namespace Impostors
 
             // Tests turn the early asteroids off with "noearly", for a baseline
             if (
-                (cache != null || pack != null)
+                (cache != null || pack != null || local)
                 && mismatch == null
                 && !(debug && StorageExists("noearly"))
             )
             {
-                // Locally the pack's asteroids are ours to pick too (SE-740). A cache in memory
-                // only, never loaded or saved, keeps the levels of the asteroids that changed.
-                if (local && pack != null)
+                // Locally the asteroids are ours to pick too (SE-740), with or without a pack
+                // (SE-2173). A cache in memory only, never loaded or saved, keeps the levels of
+                // those the pack doesn't have: changed or procedural ones.
+                if (local)
                     cache = new ShapeCache(ModContext != null);
                 early = new EarlyAsteroids(impostors, cache, pack);
                 ReadRange();
@@ -1913,12 +1914,14 @@ namespace Impostors
                 mismatchShown = true;
         }
 
-        // With the world's asteroid pack the client picks the asteroids' levels itself, from the
-        // pack and the cache, and the server sends only the asteroids that changed (SE-739).
-        // The local player too, with a cache in memory (SE-740).
+        // The client picks the asteroids' levels itself, from the pack and the cache, and the
+        // server sends every level of those the two don't have (SE-739). The local player too,
+        // with a cache in memory (SE-740). Without a pack (SE-2173) that is every asteroid, the
+        // procedural ones beyond the view distance among them: picked by the server, they all
+        // counted against the quad budget, also those behind the player, and came out as boxes.
         private bool PicksAsteroids
         {
-            get { return early != null && pack != null && cache != null; }
+            get { return early != null && cache != null; }
         }
 
         private ClientImpostor Get(long id)

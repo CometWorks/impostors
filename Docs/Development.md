@@ -87,6 +87,14 @@ the whitelist, loading the mod in the game does.
   station's safe zone. Until the real grids draw, the stand-ins must show the full level for
   their distance (SE-709). `IMP_ZONE_LOWER=1` turns `SafeZoneLowerLevel` on and adds an
   arrival inside each zone. See its docstring.
+- `tests/procedural.py` checks the impostors of procedural asteroids beyond the view distance
+  (SE-2173) in the Empty World with nothing saved, offline or with `IMP_MODE=server` on
+  Magnetar with a client that has only the mod. Three client launches: the feature off, on
+  with empty caches, on with the caches of the second. It records the client's update and
+  render frame times (the client test probe's `frames.txt`), counts what the service built
+  and showed, and checks that building in the background adds no hitches and that the
+  asteroids sit where the game generates them. `IMP_BENCH=1` runs it alone with SE1 on the
+  machine. See its docstring.
 - `tests/ring.py` flies over the asteroid ring of the "Octahedron - Seed 2" world with its
   Workshop mods (built by `worlds/octahedron/build_world.py --seed 2`) and prints, per height,
   the voxel maps the client has, the impostors it got and drew, their quads and the frame's

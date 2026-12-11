@@ -22,6 +22,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ImpostorRegistry.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ChunkFaults.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ImpostorService.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Impostors\ProceduralSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\SafeZoneSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ShapeBuild.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ShapeCache.cs" />

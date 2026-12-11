@@ -38,6 +38,9 @@ Paths, all overridable by environment variables:
 IMP_SMOOTH=0 or 1 sets AsteroidSmoothNormals in every plugin config a test
 writes (plugin_config), unless the test sets it itself.
 
+IMP_BENCH=1 starts every process under run-bench.sh instead of run-test.sh: it waits until
+no other SE1 process runs and keeps others from starting, for frame time measurements.
+
 IMP_RESOLUTION sets the clients' screen size (1280x720). IMP_DISPLAY=:N gives
 the clients a real window on that X display instead of --headless. Headless
 clients can't render on the NVIDIA GPU (Remote drops its Vulkan driver),
@@ -123,6 +126,9 @@ EXTRA_MODS = {
 CLIENT_GIB = 5.5
 SERVER_GIB = 4.0
 
+# Benchmarks run alone with the game (IMP_BENCH=1), tests share it
+RUNNER = "run-bench.sh" if os.environ.get("IMP_BENCH") == "1" else "run-test.sh"
+
 
 def _claim_slot() -> dict[str, int]:
     slot = os.environ.get("IMP_SLOT") or _run(PARALLEL / "slot.sh", "claim", TASK)
@@ -161,7 +167,7 @@ def start_process(
 ):
     with open(log, "w") as out:
         process = subprocess.Popen(
-            [str(PARALLEL / "run-test.sh"), str(need_gib), "--", *map(str, command)],
+            [str(PARALLEL / RUNNER), "se1", str(need_gib), "--", *map(str, command)],
             cwd=cwd,
             env={**os.environ, **(env or {})},
             stdout=out,

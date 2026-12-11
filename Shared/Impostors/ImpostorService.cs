@@ -31,6 +31,16 @@ public sealed class ImpostorService : IDisposable
     // Cells per on-screen pixel of an impostor's diameter, about one cell per 2.5 pixels
     private const double CellsPerPixel = 1 / 2.5;
 
+    // Drawn at the level their on-screen size wants before procedural asteroids are left out
+    // for the quad budget (LeaveOutProcedural). At a quarter, two levels coarser, their cells
+    // showed as blocks a dozen pixels wide on a 2880 pixel wide screen.
+    private const double MinFitScale = 1;
+
+    // The finest level a client that picks its asteroids gets of a far one, and the cells
+    // across an asteroid needs to get them all (Streamed)
+    private const byte FarLod = 32;
+    private const double NearCells = 16;
+
     // Zoomed views beyond this are treated as this much, finer levels give nothing more
     private const double MaxZoom = 32;
 
@@ -62,6 +72,7 @@ public sealed class ImpostorService : IDisposable
     private readonly GridPack grids;
     private readonly AsteroidPack asteroidPack;
     private GridPackWriter gridWriter;
+    private ProceduralSource procedural;
 
     // Damages the chunks on purpose for the tests, from IMPOSTORS_CHUNK_FAULTS
     private readonly ChunkFaults faults = ChunkFaults.FromEnvironment();
@@ -125,6 +136,16 @@ public sealed class ImpostorService : IDisposable
         public int Restored;
         public int FromDisk;
         public int MaxWaiting;
+        public int MaxSqueezed;
+        public int MaxLeftOut;
+
+        // Of the last pick: the asteroids in range the client picks itself, and how many of
+        // them it lacks levels of
+        public int ClientPicked;
+        public int ClientMissing;
+
+        // Of those, the ones without any level yet after the pick
+        public int ClientEmpty;
 
         // Shape bytes this player may still get, negative after a shape larger than what was
         // left: the next seconds pay that off
@@ -248,6 +269,19 @@ public sealed class ImpostorService : IDisposable
                         ? "The asteroid pack is from before AsteroidSmoothNormals, it matches only with that off: write it again"
                         : "The asteroid pack was built with other asteroid settings (AsteroidOcclusion, AsteroidSmoothNormals or the ore colors), its asteroids get built: write it again"
                 );
+            if (config.ProceduralAsteroids && !config.WriteAsteroidPack)
+            {
+                // It reaches into the game's generator: a game update may have changed that
+                try
+                {
+                    procedural = new ProceduralSource(config, log, voxels);
+                    sources.Add(procedural);
+                }
+                catch (Exception e)
+                {
+                    log.Warning(e, "Procedural asteroids get no impostors");
+                }
+            }
         }
         if (config.SafeZones)
             sources.Add(new SafeZoneSource());
@@ -376,6 +410,7 @@ public sealed class ImpostorService : IDisposable
     {
         var now = MySession.Static.ElapsedPlayTime.TotalSeconds;
         ++tick;
+        PumpLocal();
         foreach (var viewer in viewers.Values)
             PumpChunks(viewer);
         if (tick % 60 != 0)
@@ -397,6 +432,11 @@ public sealed class ImpostorService : IDisposable
             return;
         }
 
+        if (procedural != null)
+        {
+            procedural.Eyes.Clear();
+            procedural.Eyes.AddRange(viewers.Values.Select(v => v.Eye));
+        }
         registry.BeginScan();
         foreach (var source in sources)
         {
@@ -408,12 +448,14 @@ public sealed class ImpostorService : IDisposable
         {
             // Cluster nodes build every local entry, players on other nodes may need it. Safe
             // zones are always built, the stricter cut-off near them needs their shapes.
+            // Procedural asteroids are the viewers' alone: every node can build them.
             entry.Wanted =
-                BuildAll && !entry.Source.Remote
+                BuildAll && !entry.Source.Remote && !entry.Source.Procedural
                 || entry.Kind == ImpostorKind.SafeZone
-                || WritingPack && entry.Kind == ImpostorKind.Voxel
+                || WritingPack && entry.Kind == ImpostorKind.Voxel && !entry.Source.Procedural
                 || gridWriter is { BuildGrids: true } && entry.Kind == ImpostorKind.Grid;
             entry.Viewed = false;
+            entry.Pixels = 0;
         }
 
         foreach (var steamId in viewers.Keys.ToList())
@@ -457,6 +499,10 @@ public sealed class ImpostorService : IDisposable
                 );
             buildTicks = 0;
             maxBuildTicks = 0;
+
+            var stats = procedural?.TakeStats();
+            if (stats != null)
+                log.Info(stats);
         }
     }
 
@@ -489,7 +535,9 @@ public sealed class ImpostorService : IDisposable
     private void TryWritePack()
     {
         var asteroids = registry
-            .Entries.Where(e => e.Kind == ImpostorKind.Voxel && !e.Source.Remote)
+            .Entries.Where(e =>
+                e.Kind == ImpostorKind.Voxel && !e.Source.Remote && !e.Source.Procedural
+            )
             .ToList();
         var done = asteroids.Count(e => e.Shapes != null && e.Input != 0 && !e.Building);
         if (tick % 600 == 0)
@@ -575,7 +623,9 @@ public sealed class ImpostorService : IDisposable
                 + $"{viewer.Shapes} shapes ({viewer.ShapeBytes / 1024} KB), {viewer.States} states, "
                 + $"{viewer.Removed} removed, {viewer.Restored} from the client's store, {viewer.FromDisk} from its disk cache "
                 + $"({viewer.Store.Count} stored, {viewer.Store.Bytes / 1024} KB), {viewer.MaxWaiting} waiting at most, "
-                + $"{viewer.Sent.Count} shown; "
+                + $"{viewer.Sent.Count} shown, {viewer.MaxSqueezed} squeezed and {viewer.MaxLeftOut} procedural ones left out "
+                + $"for the quad budget at most, {viewer.ClientPicked} asteroids picked by the client, "
+                + $"{viewer.ClientMissing} of them missing levels, {viewer.ClientEmpty} without any; "
                 + $"{viewer.Chunks.ChunksSent} chunks ({viewer.Chunks.BytesSent / 1024} KB), {viewer.Chunks.ResentChunks} of them again "
                 + $"on {viewer.Resends} requests, {viewer.Wholes} whole shapes resent, {viewer.Obsolete} requests for old versions, "
                 + $"{viewer.Chunks.Queued} shapes queued"
@@ -596,6 +646,8 @@ public sealed class ImpostorService : IDisposable
         viewer.Restored = 0;
         viewer.FromDisk = 0;
         viewer.MaxWaiting = 0;
+        viewer.MaxSqueezed = 0;
+        viewer.MaxLeftOut = 0;
     }
 
     private void TryUpdateViewer(Viewer viewer)
@@ -1001,6 +1053,13 @@ public sealed class ImpostorService : IDisposable
         );
         var voxelReplicated = new BoundingBoxD(center.Value - voxelHalf, center.Value + voxelHalf);
 
+        // The client generates the procedural asteroids within its view distance itself
+        // (MyProceduralWorldGenerator.TrackEntity)
+        var generated = new BoundingSphereD(
+            center.Value,
+            Math.Max(0, settings.ViewDistance - config.ReplicationMargin)
+        );
+
         var zones = registry.Entries.Select(ZoneVolume.Of).Where(z => z.HasValue).ToList();
 
         // Pixels on a default screen, and how many times larger the player's view shows them
@@ -1008,8 +1067,9 @@ public sealed class ImpostorService : IDisposable
         var candidates =
             new List<(ImpostorEntry entry, double pixels, double zoom, double distance)>();
         var held = new HashSet<long>();
-        var notices = new List<ImpostorEntry>();
+        var notices = new List<(ImpostorEntry entry, int levels)>();
         var asteroids = new HashSet<long>();
+        var clientPicked = 0;
         foreach (var entry in registry.Entries)
         {
             var radius = entry.WorldAabb.HalfExtents.Length();
@@ -1017,7 +1077,8 @@ public sealed class ImpostorService : IDisposable
 
             // The client picks the asteroid's level itself, by the same range and MinPixels it
             // got with the Welcome. It needs nothing from us while it has the current version at
-            // every level, from its pack or its cache; otherwise all levels go at once.
+            // the levels it may show, from its pack or its cache; otherwise those go at once
+            // (see Streamed).
             if (viewer.PicksAsteroids && viewer.OnDisk != null && entry.Kind == ImpostorKind.Voxel)
             {
                 asteroids.Add(entry.Id);
@@ -1029,8 +1090,19 @@ public sealed class ImpostorService : IDisposable
                     continue;
                 entry.Wanted = true;
                 entry.Viewed = true;
-                if (entry.Shapes != null && Built(entry) > 0 && !HasAll(viewer, entry))
-                    notices.Add(entry);
+                var diameter = 2 * radius / Math.Max(distance, 1) * PixelsPerRadian;
+                entry.Pixels = Math.Max(entry.Pixels, diameter);
+                clientPicked++;
+                if (entry.Shapes == null || Built(entry) == 0)
+                    continue;
+                var zoomed =
+                    viewer.Zoom > 1
+                    && InView(viewer, entry.WorldAabb.Center - viewer.Eye, distance, radius)
+                        ? viewer.Zoom
+                        : 1;
+                var levels = Streamed(entry, diameter * zoomed);
+                if (!HasAll(viewer, entry, levels))
+                    notices.Add((entry, levels));
                 continue;
             }
             if (viewer.Mismatch && entry.Kind == ImpostorKind.Voxel)
@@ -1053,10 +1125,12 @@ public sealed class ImpostorService : IDisposable
                     continue;
             }
             else if (
-                !entry.Source.Remote
-                && entry.WorldAabb.Intersects(
-                    entry.Kind == ImpostorKind.Voxel ? voxelReplicated : replicated
-                )
+                entry.Source.Procedural
+                    ? entry.WorldAabb.Intersects(generated)
+                    : !entry.Source.Remote
+                        && entry.WorldAabb.Intersects(
+                            entry.Kind == ImpostorKind.Voxel ? voxelReplicated : replicated
+                        )
             )
             {
                 if (
@@ -1100,6 +1174,8 @@ public sealed class ImpostorService : IDisposable
             .ThenByDescending(c => c.pixels * c.zoom)
             .Take(config.MaxImpostorsPerPlayer)
             .ToList();
+        var tints = Tints(viewer, shown, zones);
+        LeaveOutProcedural(viewer, shown, tints, held);
         var shownIds = new HashSet<long>(shown.Select(c => c.entry.Id));
 
         var removed = viewer.Sent.Keys.Where(id => !shownIds.Contains(id)).ToList();
@@ -1125,12 +1201,13 @@ public sealed class ImpostorService : IDisposable
         // The local player's shapes don't go over the network, they never wait
         if (viewer.Local)
             viewer.ShapeCredit = int.MaxValue;
-        var fit = FitLevels(viewer, shown, zones, held);
+        var fit = FitLevels(viewer, shown, tints, held);
         for (var i = 0; i < shown.Count; i++)
         {
-            var (entry, _, _, distance) = shown[i];
+            var (entry, pixels, zoom, distance) = shown[i];
             entry.Wanted = true;
             entry.Viewed = true;
+            entry.Pixels = Math.Max(entry.Pixels, 2 * pixels * zoom);
             viewer.Sent.TryGetValue(entry.Id, out var sent);
 
             // Held in the replication cube while the real entity streams in: the player is
@@ -1228,35 +1305,54 @@ public sealed class ImpostorService : IDisposable
             sent.Velocity = state.Velocity;
         }
 
-        // Changed asteroids of a client that picks them itself: a state and every level, the
-        // nearest first, while it has shape credit
-        foreach (
-            var entry in notices.OrderBy(e =>
-                Vector3D.DistanceSquared(viewer.Eye, e.WorldAabb.Center)
-            )
-        )
+        // Asteroids a client that picks them itself lacks levels of: the coarsest missing level
+        // of every one first, the nearest first, then the next level of every one, while it has
+        // shape credit, and a state of each that got one. Level 2 of 4000 procedural asteroids is
+        // about 300 KB, 10 seconds of the default credit: depth first, all levels of the nearest
+        // ones before any of the rest, they took minutes to show (SE-2173).
+        viewer.ClientPicked = clientPicked;
+        viewer.ClientMissing = notices.Count;
+        var ordered = notices
+            .OrderBy(n => Vector3D.DistanceSquared(viewer.Eye, n.entry.WorldAabb.Center))
+            .ToList();
+        var finest = new int[ordered.Count];
+        var deepest = ordered.Count == 0 ? 0 : ordered.Max(n => n.levels);
+        for (var index = 0; index < deepest && viewer.ShapeCredit > 0; index++)
         {
-            if (viewer.ShapeCredit <= 0)
+            for (var i = 0; i < ordered.Count && viewer.ShapeCredit > 0; i++)
             {
-                viewer.Waiting++;
-                continue;
-            }
-            var built = Built(entry);
-            for (var index = 0; index < built; index++)
-            {
-                var shape = entry.Shapes[index];
-                if (OnDisk(viewer, entry, index))
-                {
-                    viewer.FromDisk++;
-                    shapes.Add((entry, shape, true));
+                var (entry, levels) = ordered[i];
+                if (index >= levels || Has(viewer, entry, index))
                     continue;
-                }
+                var shape = entry.Shapes[index];
                 viewer.ShapeCredit -= shape.Length;
                 viewer.Shapes++;
                 viewer.ShapeBytes += shape.Length;
                 shapes.Add((entry, shape, false));
+                finest[i] = index + 1;
             }
-            states.Add(entry.State(entry.Shapes[built - 1][0]));
+        }
+        viewer.ClientEmpty = 0;
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var (entry, levels) = ordered[i];
+            if (finest[i] == 0)
+            {
+                viewer.Waiting++;
+                if (!Has(viewer, ordered[i].entry, 0))
+                    viewer.ClientEmpty++;
+                continue;
+            }
+            var lod = finest[i] - 1;
+            for (var index = levels - 1; index > lod; index--)
+            {
+                if (Has(viewer, entry, index))
+                {
+                    lod = index;
+                    break;
+                }
+            }
+            states.Add(entry.State(entry.Shapes[lod][0]));
         }
 
         // Deleted from the world: the client still has the asteroid in its pack or cache
@@ -1312,9 +1408,9 @@ public sealed class ImpostorService : IDisposable
     }
 
     // The client's disk cache or pack has every level of the entry's current version
-    private static bool HasAll(Viewer viewer, ImpostorEntry entry)
+    private static bool HasAll(Viewer viewer, ImpostorEntry entry, int levels)
     {
-        for (var index = 0; index < Built(entry); index++)
+        for (var index = 0; index < levels; index++)
         {
             if (!OnDisk(viewer, entry, index))
                 return false;
@@ -1323,6 +1419,30 @@ public sealed class ImpostorService : IDisposable
     }
 
     // The entry's levels built so far, coarse to fine
+    // How many levels, coarsest first, a client that picks its asteroids gets of this one: up
+    // to twice the cells its on-screen size wants, at most FarLod, and all once it wants more
+    // than NearCells across, half the size level 64 is picked at. The size depends on the
+    // distance and the zoom only, not on where the player looks, so the client's own pick
+    // never wants a finer one; it may take coarser ones to fit its budget. Coming nearer it
+    // gets the next level before it wants it. Level 64 is most of an asteroid's bytes (5000 to
+    // 8000 of 6000 to 9000 quads for a 1024 m one); every level up to 32 of each of 4000
+    // procedural asteroids was 122 MB, most of it for asteroids a few pixels wide (SE-2173).
+    private static int Streamed(ImpostorEntry entry, double diameter)
+    {
+        var built = Built(entry);
+        var cells = diameter * CellsPerPixel;
+        if (cells > NearCells)
+            return built;
+        var levels = 1;
+        while (
+            levels < built
+            && entry.Shapes[levels][0] <= FarLod
+            && entry.Shapes[levels - 1][0] < 2 * cells
+        )
+            levels++;
+        return levels;
+    }
+
     private static int Built(ImpostorEntry entry)
     {
         var count = 0;
@@ -1360,17 +1480,10 @@ public sealed class ImpostorService : IDisposable
     private List<(int index, byte picked, Color tint)> FitLevels(
         Viewer viewer,
         List<(ImpostorEntry entry, double pixels, double zoom, double distance)> shown,
-        List<ZoneVolume?> zones,
+        List<Color> tints,
         HashSet<long> held
     )
     {
-        var tints = shown
-            .Select(c =>
-                c.entry.Kind == ImpostorKind.SafeZone
-                    ? default
-                    : ZoneTint(zones, c.entry, viewer.Eye)
-            )
-            .ToList();
         var fit = Levels(viewer, shown, tints, held, 1, out var quads);
         if (quads <= config.MaxQuadsPerFrame)
             return fit;
@@ -1392,7 +1505,82 @@ public sealed class ImpostorService : IDisposable
                 high = scale;
             }
         }
+
+        // Counted for the log: the ones drawn coarser than MinFitScale of their size wants
+        var squeezed = 0;
+        for (var i = 0; i < shown.Count; i++)
+        {
+            var (entry, pixels, zoom, _) = shown[i];
+            if (
+                entry.Shapes != null
+                && best[i].index
+                    < entry.ShapeIndex(PickLod(pixels * zoom * MinFitScale, 0, entry.Kind))
+            )
+                squeezed++;
+        }
+        viewer.MaxSqueezed = Math.Max(viewer.MaxSqueezed, squeezed);
         return best;
+    }
+
+    // The tint of each shown impostor, see ZoneTint
+    private static List<Color> Tints(
+        Viewer viewer,
+        List<(ImpostorEntry entry, double pixels, double zoom, double distance)> shown,
+        List<ZoneVolume?> zones
+    )
+    {
+        return shown
+            .Select(c =>
+                c.entry.Kind == ImpostorKind.SafeZone
+                    ? default
+                    : ZoneTint(zones, c.entry, viewer.Eye)
+            )
+            .ToList();
+    }
+
+    // The smallest procedural asteroids make room when the rest would be drawn coarser than
+    // MinFitScale of their size wants (SE-2173). A field gives a player thousands of them, which
+    // squeezed evenly into the client's MaxQuadsPerFrame come out as boxes of level 2 a few
+    // dozen pixels wide. A procedural asteroid left out is one the world has no entity for,
+    // so its loss is a few small dots; saved asteroids and grids keep the even squeeze.
+    private void LeaveOutProcedural(
+        Viewer viewer,
+        List<(ImpostorEntry entry, double pixels, double zoom, double distance)> shown,
+        List<Color> tints,
+        HashSet<long> held
+    )
+    {
+        if (!shown.Any(c => c.entry.Source.Procedural))
+            return;
+        var levels = Levels(viewer, shown, tints, held, MinFitScale, out var quads);
+        if (quads <= config.MaxQuadsPerFrame)
+            return;
+
+        // Shown is sorted by size, the smallest last
+        var leave = new bool[shown.Count];
+        var left = 0;
+        for (var i = shown.Count - 1; i >= 0 && quads > config.MaxQuadsPerFrame; i--)
+        {
+            var (entry, _, zoom, _) = shown[i];
+            if (!entry.Source.Procedural || entry.Shapes == null || held.Contains(entry.Id))
+                continue;
+            if (viewer.Zoom <= 1 || zoom > 1)
+                quads -= QuadCount(entry.Shapes[levels[i].index]) / 2;
+            leave[i] = true;
+            left++;
+        }
+        var kept = 0;
+        for (var i = 0; i < shown.Count; i++)
+        {
+            if (leave[i])
+                continue;
+            shown[kept] = shown[i];
+            tints[kept] = tints[i];
+            kept++;
+        }
+        shown.RemoveRange(kept, shown.Count - kept);
+        tints.RemoveRange(kept, tints.Count - kept);
+        viewer.MaxLeftOut = Math.Max(viewer.MaxLeftOut, left);
     }
 
     // The levels for a screen this many times the size, without the hysteresis when it is
@@ -1612,10 +1800,24 @@ public sealed class ImpostorService : IDisposable
         : chunked && item.shape.Length > Chunks.InlineBytes ? 10
         : item.shape.Length;
 
+    // The local player's messages, handed over LocalMilliseconds of the game thread per tick, in
+    // order: the client takes each one on the game thread, and a pick with every level of 4000
+    // asteroids for it took 110 ms in one tick (SE-2173)
+    private readonly Queue<byte[]> localOutbox = new();
+    private const double LocalMilliseconds = 2;
+
+    private void PumpLocal()
+    {
+        var limit = (long)(LocalMilliseconds * Stopwatch.Frequency / 1000);
+        var start = Stopwatch.GetTimestamp();
+        while (localOutbox.Count > 0 && Stopwatch.GetTimestamp() - start < limit)
+            LocalClient?.Invoke(localOutbox.Dequeue());
+    }
+
     private void Send(ulong steamId)
     {
         if (steamId == Sync.MyId && LocalClient != null)
-            LocalClient(writer.ToArray());
+            localOutbox.Enqueue(writer.ToArray());
         else
             MyAPIGateway.Multiplayer.SendMessageTo(Protocol.Channel, writer.ToArray(), steamId);
     }

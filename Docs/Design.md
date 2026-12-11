@@ -561,26 +561,36 @@ asteroids' levels itself, every time it would pick early ones, and keeps doing s
 server's Welcome. Its Hello says so (a fifth byte).
 
 - The server sends such a client nothing for an asteroid whose current version its Inventory
-  (pack and cache) has at every level built. It still builds or takes from the pack the
+  (pack and cache) has at every level it may show (see "Levels" under "Procedural asteroids"). It still builds or takes from the pack the
   asteroids within the range and `MinPixels`, to learn their versions.
 - An asteroid whose version the client lacks at some level (cut, mined, built with other
-  settings than the pack) gets one state and all of its levels in one go, the nearest first,
-  while the player has shape credit. Levels the client's cache has go as 14 byte references.
-  The client caches them with the state and shows that version from then on, the old one until
+  settings than the pack) gets the levels it lacks and a state, while the player has shape
+  credit: the coarsest missing level of every such asteroid first, the nearest first, then
+  the next level of every one (SE-2173). Sent depth first, all levels of the nearest ones
+  before any of the rest, 4022 of 4050 procedural asteroids still had no level after two
+  minutes at the default 32 KB/s; level 2 of all of them is about 300 KB. The client caches
+  them with the state and shows that version from then on, the old one until
   the levels it picks have arrived. The next join takes it from the cache, and the server sends
   nothing for it.
 - An asteroid deleted from the world gets a Remove, as the client's pack still has it.
-- Grids, safe zones, and clients without the pack or the cache keep the server-picked path.
-- Offline and on a lobby host the local renderer with the pack picks its asteroids the same
-  way (SE-740). It has no disk cache, so it keeps the changed asteroids' states and levels in
-  a cache in memory only, which is never loaded or saved, and its Inventory lists the pack.
+- Grids, safe zones, and clients without the cache keep the server-picked path. Since
+  SE-2173 a client without the pack picks its asteroids too: the server sends it every
+  asteroid's levels once, coarsest first, into its cache. Picked by the server, the
+  procedural asteroids beyond the view distance all counted against the quad budget, also
+  those behind the player, and 4000 of them came out as boxes of level 2.
+- Offline and on a lobby host the local renderer picks its asteroids the same way (SE-740),
+  with or without the pack (SE-2173). It has no disk cache, so it keeps the states and levels
+  the pack doesn't have in a cache in memory only, which is never loaded or saved, and its
+  Inventory lists the pack.
   Neither side picks the asteroids within the camera's far plane, where the game draws the
   real ones. Before, the local service picked their levels once a second, so the right level
   came up to a second after a move.
 - The quad budget: the client fits its asteroids into `MaxQuadsPerFrame` less half the quads
   of the server's impostors in view, as for the early ones; the server's own fit no longer
   counts them. See "Client-picked levels" below.
-- `stats.txt` adds `picks`, `notices` and `noticelevels`.
+- `stats.txt` adds `picks`, `notices` and `noticelevels`. The server's per-player minute line
+  counts the asteroids the client picks, how many of them lack levels it may show, and how
+  many have none yet.
 
 ### A server that forgot the client (SE-1097)
 
@@ -1064,6 +1074,75 @@ Quads of a 512 m asteroid without occlusion: 6, 38, 192, 513, 3635 and 14858 for
 to 64, 10 bytes each, about 3% more with occlusion. Asteroids are much more detailed than box-like grids, so they take most of the quad
 budget when large on screen.
 
+## Procedural asteroids (SE-2173)
+
+`VoxelSource` skips the procedural asteroids nobody edited: every client generates those within
+its view distance (`MyProceduralWorldGenerator.TrackEntity` tracks the character with that
+radius) and draws them. Beyond it they exist on no machine, not even the server, which
+generates them only around its players too. On a world of procedural asteroids, the usual
+one, nothing showed between the view distance and `MaxDistance`. `ProceduralSource` fills that
+gap without creating entities:
+
+- Seeds: a copy of the game's `MyProceduralAsteroidCellGenerator`, made under the world's seed
+  so its density function is the game's, with the game module's density functions copied in
+  before each pass (a planet adds one that clears the asteroids around it). Its
+  `GenerateProceduralCell` gives a cell's seeds the way the game's does, on a background
+  thread: the copy has its own scratch list, which the game's isn't safe to share. A seed
+  becomes the asteroid's entity id (`GetAsteroidEntityId` of its storage name), its storage
+  size and its box, all as `GenerateObjects` would place it. Seeds in the generator's
+  existing seeds (asteroids deleted from the world) are left out, and so is an id that
+  `VoxelSource` has: an edited asteroid is saved and real.
+- A pass a second, one at a time: per viewer, the cells nearest first, out to where the
+  largest asteroid the generator makes (1024 m) is `MinPixels` across, or `MaxDistance`. Every
+  seed within the view distance goes in, so its impostor stays until the client draws the
+  real one; beyond that the `MaxImpostorsPerPlayer` largest on screen. Once a cell's nearest
+  point is too far for any asteroid in it to beat the smallest of those, the pass stops. In
+  the Empty World (density 0.35, cells of 18.4 km) that was 4800 cells around a player,
+  generated in 220 ms in all, where the 1024 m asteroids could be seen out to 450 km. A pass
+  generates cells for at most 200 ms and hands over what it has; the next one goes on. Once
+  the cells are there a pass takes about 4 ms. Cells stay in memory while a pass needs them,
+  and 30 passes after.
+- Picks: like replicated asteroids, the client already has the real one within its view
+  distance of the replication center (less `ReplicationMargin`), so the server holds an
+  impostor there only while the client's asteroid streams in. The client hides it once it
+  draws, as it does for any asteroid.
+- Levels: a client that picks its asteroids (see "Client-picked asteroids") fits them to its
+  view from the levels it has. The server sends levels up to 32 of each, and level 64 only of
+  one near enough to want more than 16 cells across (`Streamed`, 40 pixels: a 1024 m asteroid
+  within about 34 km, or one zoomed in on). That holds for every client-picked asteroid, also
+  a mined one whose new version goes to every client.
+- Quad budget, for an older mod the server picks for: a field gives a player thousands of them, and squeezed evenly into
+  `MaxQuadsPerFrame` (see "Levels" above) 4000 came out at about 4 quads each: boxes of
+  level 2 a few dozen pixels wide on a 2880 pixel wide screen. So before the even squeeze
+  takes anything below the level its on-screen size wants, the smallest procedural ones on
+  screen are left out (`LeaveOutProcedural`): the near ones keep their detail, the far dots
+  go. Allowed down to a quarter of the size (two levels coarser), 1848 of 4000 stayed, but
+  their cells showed as blocks a dozen pixels wide. Saved asteroids and grids keep the even
+  squeeze. The per-player minute line counts both, the most in one pick: those squeezed
+  below their level and the procedural ones left out.
+- Build: on a build thread, `MyCompositeShapeProvider.CreateAsteroidShape` under the seed the
+  game generates it with (`GetObjectIdSeed`), in a `MyOctreeStorage` of its size. The storage
+  is read like a real asteroid's (see "Asteroids"). The content hash is the seed's: the
+  asteroid settings, the generator version, the seed, the size, the finest level and the
+  game version, so a cache hit reads no voxels. The shape cache keeps them by entity id like
+  the others.
+- All levels at once: level 64 is about 90% of an asteroid's build (84 of 89 ms CPU for a
+  1024 m one) and of its bytes, and far asteroids never show it. Built only for the near
+  ones, the 4000 took 130 MB of the shape cache and 16 ms CPU each instead of 552 MB and
+  41 ms, but each asteroid that came near was built a second time, and a client got its
+  levels twice. Now each is built once with every level and cached; what saves the bytes is
+  that a far one's level 64 isn't sent (see "Levels" above).
+- Building order: missing shapes go by their largest diameter on any player's screen at the
+  last picks (`ImpostorEntry.Pixels`), then by radius, so near ones come before far ones of
+  the same size. That holds for grids and saved asteroids too.
+- Never in the asteroid pack, never built for every entry on a cluster node (`BuildAll`), as
+  every node can build them for its own players.
+- Self-check: once the game generated a picked asteroid within a player's view distance, its
+  box is compared to the seed's. The minute's log line counts both: `Procedural asteroids in
+  the last minute: ... N placed as the game placed them, 0 not`. It caught the half voxel
+  `MyVoxelBase.InitVoxelMap` moves every voxel map by (`OffsetVoxelMapByHalfVoxel`).
+- A generator that rotates asteroids (`RotateAsteroids`, none of the game's) gets none.
+
 ## Safe zones (SE-660)
 
 `SafeZoneSource`: one impostor per enabled safe zone, so players see from afar where the
@@ -1184,6 +1263,7 @@ one message under the SDK's 64 KiB payload limit.
 |---|---|
 | Server game thread | one scan per second; a build's snapshot copies every cube of the group, 2 ms of snapshots per tick |
 | Server background | a quarter of the cores at a time (2 to 4), half the cores while writing the asteroid pack |
+| Server, procedural asteroids | a pass a second on a background thread, generating seed cells for at most 200 ms; their builds share the build slots |
 | Server, new grid groups | `NewGridBuildsPerMinute` (30) first builds per minute of groups found after the world loaded, the largest first; the pieces of a ship shot apart don't all build at once (SE-1412) |
 | Network per player | `ShapeBytesPerSecond` (32 KB/s) for shapes, about 74 bytes per moving impostor per second |
 | Client | `MaxQuadsPerFrame` quads per frame (16384) |
