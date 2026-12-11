@@ -45,8 +45,10 @@ Notes:
   the ones too small to see.
 - `MaxQuadsPerFrame` is the clients' budget, sent by the server. The game draws at most 32768
   billboards per frame for every effect (thruster flames, glare, tracers), so leave room for
-  them. The server picks levels whose quads fit the budget together, and the client keeps the
-  largest impostors on screen in its view within it. How the value gets there:
+  them. The server picks the grids' levels to fit the budget together, and the client keeps
+  the largest impostors on screen in its view within it. A client with the disk cache, and the
+  local player, pick the asteroids' levels themselves from what they got, fitting those in
+  view into the budget the server's impostors in view leave. How the value gets there:
   - When a client joins, the mod says hello and the server answers with a Welcome that
     carries `MaxQuadsPerFrame`. The mod takes it, capped at 32768.
   - The mod says hello every 30 seconds and every Welcome carries the value again, which

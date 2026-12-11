@@ -32,6 +32,10 @@ about 50 km.
   there. The server finds them from the world's procedural seed and builds their impostors
   in the background, the largest on screen first; no asteroid pack is needed for them.
   Within the view distance the client's own asteroid takes over, as a replicated one does.
+- The client picks each asteroid's level by its own view. The server sends it the levels an
+  asteroid's on-screen size may use, the coarsest of every asteroid first, so a field shows
+  at once and sharpens over `ShapeBytesPerSecond`; level 64 only once one is near. The
+  client's disk cache keeps them for the next join.
 - Like grids, only those within `MaxDistance` and at least `MinPixels` across on screen. See
   [Configuration](Configuration.md).
 
