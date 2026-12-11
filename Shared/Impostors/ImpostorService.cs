@@ -407,6 +407,7 @@ public sealed class ImpostorService : IDisposable
     {
         var now = MySession.Static.ElapsedPlayTime.TotalSeconds;
         ++tick;
+        PumpLocal();
         foreach (var viewer in viewers.Values)
             PumpChunks(viewer);
         if (tick % 60 != 0)
@@ -1398,16 +1399,25 @@ public sealed class ImpostorService : IDisposable
 
     // The entry's levels built so far, coarse to fine
     // How many levels, coarsest first, a client that picks its asteroids gets of this one: up
-    // to FarLod, and all once it is near enough to want more than NearCells across, half the
-    // size level 64 is picked at. Level 64 is most of an asteroid's bytes (5000 to 8000 of 6000
-    // to 9000 quads for a 1024 m one) and a far one never shows it (SE-2173).
+    // to twice the cells its on-screen size wants, at most FarLod, and all once it wants more
+    // than NearCells across, half the size level 64 is picked at. The size depends on the
+    // distance and the zoom only, not on where the player looks, so the client's own pick
+    // never wants a finer one; it may take coarser ones to fit its budget. Coming nearer it
+    // gets the next level before it wants it. Level 64 is most of an asteroid's bytes (5000 to
+    // 8000 of 6000 to 9000 quads for a 1024 m one); every level up to 32 of each of 4000
+    // procedural asteroids was 122 MB, most of it for asteroids a few pixels wide (SE-2173).
     private static int Streamed(ImpostorEntry entry, double diameter)
     {
         var built = Built(entry);
-        if (diameter * CellsPerPixel > NearCells)
+        var cells = diameter * CellsPerPixel;
+        if (cells > NearCells)
             return built;
         var levels = 1;
-        while (levels < built && entry.Shapes[levels][0] <= FarLod)
+        while (
+            levels < built
+            && entry.Shapes[levels][0] <= FarLod
+            && entry.Shapes[levels - 1][0] < 2 * cells
+        )
             levels++;
         return levels;
     }
@@ -1769,10 +1779,24 @@ public sealed class ImpostorService : IDisposable
         : chunked && item.shape.Length > Chunks.InlineBytes ? 10
         : item.shape.Length;
 
+    // The local player's messages, handed over LocalMilliseconds of the game thread per tick, in
+    // order: the client takes each one on the game thread, and a pick with every level of 4000
+    // asteroids for it took 110 ms in one tick (SE-2173)
+    private readonly Queue<byte[]> localOutbox = new();
+    private const double LocalMilliseconds = 2;
+
+    private void PumpLocal()
+    {
+        var limit = (long)(LocalMilliseconds * Stopwatch.Frequency / 1000);
+        var start = Stopwatch.GetTimestamp();
+        while (localOutbox.Count > 0 && Stopwatch.GetTimestamp() - start < limit)
+            LocalClient?.Invoke(localOutbox.Dequeue());
+    }
+
     private void Send(ulong steamId)
     {
         if (steamId == Sync.MyId && LocalClient != null)
-            LocalClient(writer.ToArray());
+            localOutbox.Enqueue(writer.ToArray());
         else
             MyAPIGateway.Multiplayer.SendMessageTo(Protocol.Channel, writer.ToArray(), steamId);
     }
