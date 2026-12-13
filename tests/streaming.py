@@ -3,7 +3,8 @@ in (SE-672): the player jumps from far away to next to it, deep inside the
 replication cube, like a ship arriving at 10 km/s. The impostor must stay and be
 drawn until the real entity draws itself, never coarser than from afar and, once
 the next pick sent it, at the full level for its new distance (SE-709), then
-hide and go. Last the player jumps into the safe zone (SE-703), with
+hide. The client keeps early asteroids in its cache. Last the player jumps
+into the safe zone (SE-703), with
 SafeZoneLowerLevel on: the grid inside it is tinted and lower from afar, but from
 inside the same zone it stands in untinted at its full level. Same rig as
 scenario.py. Prints one PASS or FAIL line per check and the timings, and exits
@@ -91,9 +92,21 @@ def expected_level(api, target, eye) -> int | None:
     return rig.full_level(e["kind"], e["radius"], distance, e["built"])
 
 
+def cached_asteroid(i):
+    # The client keeps early asteroids for when their voxels unload.
+    return (
+        i is not None
+        and i.get("kind") == "Voxel"
+        and i.get("early") == "1"
+        and i.get("real") == "1"
+        and i.get("ready") == "1"
+        and i.get("drawn") == "0"
+    )
+
+
 def arrive(api, target, far, near, timeout=75.0, also=None):
     """Waits far away for the impostor, jumps next to the target and samples the client's
-    stats until the impostor is gone. Returns the level from afar and the samples: seconds
+    stats until the impostor is hidden. Returns the level from afar and the samples: seconds
     since the jump, the impostor's stats (None once removed), the totals and the stats of
     the impostor of `also`, whose stats from afar are in samples[0][3]["afar"]."""
     # Only impostors in view are drawn: the character looks at the target
@@ -132,6 +145,10 @@ def arrive(api, target, far, near, timeout=75.0, also=None):
             shot.write_bytes(api.screenshot_bytes(ignore_sprites=True))
         if i is None:
             break
+        if cached_asteroid(i):
+            log = ready_log(totals, target.entity_id)
+            if log and int(totals["tick"]) >= log[1] + 60:
+                break
         time.sleep(0.5)
     return lod, samples
 
@@ -165,12 +182,14 @@ def run(api):
         log = ready_log(samples[-1][2], target.entity_id, after=jump)
         drawable, ready, loaded = log or (None, None, False)
         tick = lambda s: int(s[2].get("tick", 0))
-        gone = next((tick(s) for s in samples if s[1] is None), None)
+        gone = next(
+            (tick(s) for s in samples if s[1] is None or cached_asteroid(s[1])), None
+        )
         seconds = lambda t: None if t is None else round((t - jump) / 60, 2)
         full = expected_level(api, target, near)
         print(
             f"{target.name}: level from afar {lod}, full level {full}, drawable at {seconds(drawable)} s, "
-            f"drawing at {seconds(ready)} s, impostor removed by {seconds(gone)} s, "
+            f"drawing at {seconds(ready)} s, impostor hidden by {seconds(gone)} s, "
             f"meshes reported {loaded}, "
             f"readyus {max(int(s[2].get('readyus', 0)) for s in samples)}"
         )
@@ -179,7 +198,7 @@ def run(api):
         check(
             f"{target.name} impostor kept until the real one draws",
             ready is not None and all(i is not None for i in before),
-            f"ready at tick {ready}, removed by {gone}",
+            f"ready at tick {ready}, hidden by {gone}",
         )
         check(
             f"{target.name} impostor drawn meanwhile",
@@ -188,8 +207,8 @@ def run(api):
         )
         check_levels(target.name, lod, full, samples, ready)
         check(
-            f"{target.name} impostor hidden, then removed",
-            samples[-1][1] is None
+            f"{target.name} impostor hidden after handoff",
+            (samples[-1][1] is None or cached_asteroid(samples[-1][1]))
             and all(i is None or i.get("drawn") == "0" for i in after),
             after[-3:],
         )

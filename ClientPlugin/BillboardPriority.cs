@@ -484,11 +484,7 @@ public static class BillboardPriority
             for (var read = ldrStart; read < total; read++)
             {
                 var billboard = buffer[read];
-                if (
-                    read < ldrEnd
-                    && skipped < drop
-                    && (billboard.Material == Material || billboard.Material == Detail)
-                )
+                if (read < ldrEnd && skipped < drop && IsImpostor(billboard.Material))
                 {
                     skipped++;
                     continue;
@@ -538,7 +534,7 @@ public static class BillboardPriority
     private static void ToFront(MyBillboard[] buffer, int start, int end, int impostors)
     {
         var front = start;
-        while (front < end && buffer[front].Material == Material)
+        while (front < end && IsImpostor(buffer[front].Material))
             front++;
         if (front - start == impostors)
             return;
@@ -550,7 +546,7 @@ public static class BillboardPriority
         for (var read = front; read < end; read++)
         {
             var billboard = buffer[read];
-            if (billboard.Material == Material)
+            if (IsImpostor(billboard.Material))
                 buffer[write++] = billboard;
             else
                 scratch[others++] = billboard;

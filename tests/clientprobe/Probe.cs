@@ -332,6 +332,9 @@ public static class BillboardCheck
 {
     private static readonly MyStringId Impostor = MyStringId.GetOrCompute("ImpostorSquare");
 
+    private static readonly MyStringId Detail = MyStringId.GetOrCompute("ImpostorDetail");
+    private static readonly MyStringId DetailLdr = MyStringId.GetOrCompute("ImpostorDetailLdr");
+
     // Since the last write, on the render thread
     private static int frames,
         over,
@@ -341,6 +344,8 @@ public static class BillboardCheck
         cutOthers,
         cutPostPP,
         cutImpostors,
+        detailFrames,
+        splitFrames,
         maxImpostorsDrawn;
     private static int minImpostorsDrawn = int.MaxValue;
 
@@ -358,10 +363,20 @@ public static class BillboardCheck
             return;
 
         var drawnImpostors = 0;
+        var otherLdr = false;
+        var textured = false;
+        var split = false;
         for (var i = 0; i < total; i++)
         {
             var b = ___m_tempBuffer[i];
-            var impostor = b.Material == Impostor;
+            var detail = b.Material == Detail || b.Material == DetailLdr;
+            var impostor = b.Material == Impostor || detail;
+            if (b.BlendType == MyBillboard.BlendTypeEnum.LDR)
+            {
+                otherLdr |= !impostor;
+                textured |= detail;
+                split |= otherLdr && impostor;
+            }
             if (i < __result)
             {
                 if (impostor)
@@ -377,6 +392,10 @@ public static class BillboardCheck
             }
         }
 
+        if (textured && otherLdr)
+            detailFrames++;
+        if (split)
+            splitFrames++;
         frames++;
         if (total == 32768)
             full++;
@@ -395,8 +414,10 @@ public static class BillboardCheck
         var text =
             $"frames={frames} over={over} full={full} maxtotal={maxTotal} maxdrawn={maxDrawn} "
             + $"cutothers={cutOthers} cutpostpp={cutPostPP} cutimpostors={cutImpostors} "
+            + $"detailframes={detailFrames} splitframes={splitFrames} "
             + $"impostorsdrawn={minImpostorsDrawn}-{maxImpostorsDrawn}\n";
         File.WriteAllText(Path.Combine(MyFileSystem.UserDataPath, "billboard-stats.txt"), text);
+        detailFrames = splitFrames = 0;
         frames = over = full = maxTotal = maxDrawn = cutOthers = cutPostPP = cutImpostors = 0;
         maxImpostorsDrawn = 0;
         minImpostorsDrawn = int.MaxValue;
