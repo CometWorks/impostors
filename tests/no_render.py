@@ -9,6 +9,10 @@ and exits with the number of failures.
 
     uv run --no-project --with httpx --with pillow python tests/no_render.py
     IMP_KEEP=1 ...                             # leave the game running
+
+For the Octahedron join, set IMP_SAVE to the Seed 2 save listing its asteroid
+pack and add --with numpy. The pack supplies detail billboards before the
+first draw that needs the game's pool. See ring.py for staging the mods.
 """
 
 from __future__ import annotations
@@ -26,7 +30,14 @@ from scenario import check, wait  # noqa: E402
 
 import scenario  # noqa: E402
 
-SERVER = rig.Server()
+OCTAHEDRON = bool(os.environ.get("IMP_SAVE"))
+if OCTAHEDRON:
+    import asteroid_pack as pack
+
+    SERVER = pack.SERVER
+    rig.CLIENT_GIB = 8.0
+else:
+    SERVER = rig.Server()
 CLIENT = rig.Client(1, "Alpha", render=False)
 scenario.CLIENT = CLIENT
 # Draw frames to survive once the mod has shapes to draw
@@ -41,7 +52,40 @@ def client_log() -> str:
     )
 
 
-def run():
+def run_octahedron():
+    ids = pack.setup_world(with_pack=False)  # The save already lists its pack.
+    pack.stage(CLIENT.appdata / "Mods", ids)
+    SERVER.write_plugin_config(
+        rig.plugin_config(
+            MaxDistance=500000, MaxImpostorsPerPlayer=4000, MaxQuadsPerFrame=16000
+        )
+    )
+    SERVER.start()
+    CLIENT.launch(SERVER.port)
+    api = CLIENT.wait_api()
+    wait(
+        lambda: not CLIENT.pid()
+        or "Impostors: the game has no billboard pools" in client_log(),
+        180,
+    )
+    if not CLIENT.pid():
+        raise RuntimeError("Client exited during the Octahedron join")
+    rig.wait_world(api, timeout=60)
+    time.sleep(HOLD_SECONDS)
+    totals, _ = CLIENT.stats()
+    check(
+        "early asteroids",
+        int(totals.get("earlyloads", 0)) > 0,
+        totals.get("earlyloads"),
+    )
+    check("still in world", api.get_state().get("ready"))
+
+
+def run_grids():
+    world.prepare(SERVER.world, CLIENT.steam_id, CLIENT.name, mod=True)
+    SERVER.prepare([CLIENT.steam_id])
+    SERVER.write_plugin_config(rig.plugin_config(RebuildSeconds=10))
+    SERVER.start()
     CLIENT.launch(SERVER.port)
     api = CLIENT.wait_api()
     rig.wait_world(api)
@@ -64,13 +108,12 @@ def run():
 
 
 def main():
-    world.prepare(SERVER.world, CLIENT.steam_id, CLIENT.name, mod=True)
-    SERVER.prepare([CLIENT.steam_id])
-    SERVER.write_plugin_config(rig.plugin_config(RebuildSeconds=10))
     try:
-        SERVER.start()
         try:
-            run()
+            if OCTAHEDRON:
+                run_octahedron()
+            else:
+                run_grids()
             check("run", True)
         except Exception as e:  # noqa: BLE001 -- a crashed client fails any step
             check("run", False, repr(e))

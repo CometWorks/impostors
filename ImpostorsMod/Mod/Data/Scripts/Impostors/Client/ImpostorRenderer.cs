@@ -350,11 +350,10 @@ namespace Impostors
         private int tick;
         private int drawnQuads;
 
-        // A client started with --no-render has no billboard pools, and the game's
-        // AddBillboardOriented and AddQuad throw on them. A mod can't read the render proxy,
-        // so the first draw finds out: a NullReferenceException before any quad got drawn
-        // turns drawing off for the session (SE-1407).
-        private bool quadDrawn;
+        // With --no-render the game has no billboard pool. Only AddQuad and
+        // AddBillboardOriented use it. DrawDetail supplies its own billboards,
+        // so even a full frame of asteroid detail tells us nothing about the pool.
+        private bool pooledQuadDrawn;
         private bool noRenderer;
         private int budget;
 
@@ -2102,34 +2101,30 @@ namespace Impostors
             lastDetailPieces = detailPieces;
             detailQuads = 0;
             detailPieces = 0;
-            try
+            foreach (var part in parts)
             {
-                foreach (var part in parts)
-                {
-                    if (part.Impostor.Shape.IsZone)
-                        DrawZone(part.Impostor, eye, part.Near);
-                    else
-                        DrawImpostor(part.Impostor, eye, sun);
-                }
+                if (part.Impostor.Shape.IsZone)
+                    DrawZone(part.Impostor, eye, part.Near);
+                else
+                    DrawImpostor(part.Impostor, eye, sun);
+                if (noRenderer)
+                    return;
             }
-            catch (NullReferenceException)
-            {
-                if (quadDrawn || drawnQuads > 0)
-                    throw;
-                noRenderer = true;
-                MyLog.Default.WriteLineAndConsole(
-                    "Impostors: the game has no billboard pools (rendering is off), drawing nothing"
-                );
-                return;
-            }
-            if (drawnQuads > 0)
-                quadDrawn = true;
             visible.RemoveRange(count, visible.Count - count);
             foreach (var impostor in visible)
             {
                 if (impostor.FirstDrawnTick < 0)
                     impostor.FirstDrawnTick = tick;
             }
+        }
+
+        private void DisableDrawing()
+        {
+            noRenderer = true;
+            drawnQuads = 0;
+            MyLog.Default.WriteLineAndConsole(
+                "Impostors: the game has no billboard pools (rendering is off), drawing nothing"
+            );
         }
 
         // Stats: the tick the last turn of the view by over 20 degrees started, and the last
@@ -2262,14 +2257,23 @@ namespace Impostors
                     position + Vector3D.TransformNormal(q.P2 * zone.HalfExtents, rotation);
                 quad.Point3 =
                     position + Vector3D.TransformNormal(q.P3 * zone.HalfExtents, rotation);
-                MyTransparentGeometry.AddQuad(
-                    Material,
-                    ref quad,
-                    new Vector4(tint * alpha, alpha),
-                    ref center,
-                    -1,
-                    MyBillboard.BlendTypeEnum.LDR
-                );
+                var zoneColor = new Vector4(tint * alpha, alpha);
+                try
+                {
+                    pooledQuadDrawn |= MyTransparentGeometry.AddQuad(
+                        Material,
+                        ref quad,
+                        zoneColor,
+                        ref center,
+                        -1,
+                        MyBillboard.BlendTypeEnum.LDR
+                    );
+                }
+                catch (NullReferenceException) when (!pooledQuadDrawn)
+                {
+                    DisableDrawing();
+                    return;
+                }
                 drawnQuads++;
             }
         }
@@ -2649,17 +2653,28 @@ namespace Impostors
                     detailPieces += pieces;
                     continue;
                 }
-                MyTransparentGeometry.AddBillboardOriented(
-                    Material,
-                    color,
-                    center,
-                    lefts[face],
-                    ups[face],
-                    half.X,
-                    half.Y,
-                    Vector2.Zero,
-                    MyBillboard.BlendTypeEnum.LDR
-                );
+                var left = lefts[face];
+                var up = ups[face];
+                try
+                {
+                    MyTransparentGeometry.AddBillboardOriented(
+                        Material,
+                        color,
+                        center,
+                        left,
+                        up,
+                        half.X,
+                        half.Y,
+                        Vector2.Zero,
+                        MyBillboard.BlendTypeEnum.LDR
+                    );
+                }
+                catch (NullReferenceException) when (!pooledQuadDrawn)
+                {
+                    DisableDrawing();
+                    return;
+                }
+                pooledQuadDrawn = true;
                 drawnQuads++;
             }
         }
