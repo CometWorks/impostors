@@ -350,11 +350,10 @@ namespace Impostors
         private int tick;
         private int drawnQuads;
 
-        // A client started with --no-render has no billboard pools, and the game's
-        // AddBillboardOriented and AddQuad throw on them. A mod can't read the render proxy,
-        // so the first draw finds out: a NullReferenceException before any quad got drawn
-        // turns drawing off for the session (SE-1407).
-        private bool quadDrawn;
+        // With --no-render the game has no billboard pool. Only AddQuad and
+        // AddBillboardOriented use it. DrawDetail supplies its own billboards,
+        // so even a full frame of asteroid detail tells us nothing about the pool.
+        private bool pooledQuadDrawn;
         private bool noRenderer;
         private int budget;
 
@@ -2114,16 +2113,15 @@ namespace Impostors
             }
             catch (NullReferenceException)
             {
-                if (quadDrawn || drawnQuads > 0)
+                if (pooledQuadDrawn)
                     throw;
                 noRenderer = true;
+                drawnQuads = 0;
                 MyLog.Default.WriteLineAndConsole(
                     "Impostors: the game has no billboard pools (rendering is off), drawing nothing"
                 );
                 return;
             }
-            if (drawnQuads > 0)
-                quadDrawn = true;
             visible.RemoveRange(count, visible.Count - count);
             foreach (var impostor in visible)
             {
@@ -2270,6 +2268,7 @@ namespace Impostors
                     -1,
                     MyBillboard.BlendTypeEnum.LDR
                 );
+                pooledQuadDrawn = true;
                 drawnQuads++;
             }
         }
@@ -2660,6 +2659,7 @@ namespace Impostors
                     Vector2.Zero,
                     MyBillboard.BlendTypeEnum.LDR
                 );
+                pooledQuadDrawn = true;
                 drawnQuads++;
             }
         }

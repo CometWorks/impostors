@@ -29,9 +29,10 @@ the whitelist, loading the mod in the game does.
   the shapes it gets; with `IMP_EXPECT=mismatch` it checks that the player is told to restart
   and gets no asteroids, with `IMP_EXPECT=match` that a matching set draws as before (SE-1826).
   See its docstring.
-- `tests/no_render.py` checks that a headless client started with `--no-render` doesn't crash
-  in the mod (SE-1407). The game's null renderer has no billboard pools, and drawing a
-  billboard throws there; the mod must notice and draw nothing. See its docstring.
+- `tests/no_render.py` joins a server with a `--no-render` client and checks that the mod
+  stops drawing when the game has no billboard pools. The default world has distant grids.
+  Set `IMP_SAVE` to an Octahedron Seed 2 save that lists its asteroid pack and add
+  `--with numpy` to test the join with asteroid detail. See the script for the command.
 - `tests/local.py` checks the client plugin's service for the local player: the test world
   offline, or with `IMP_MODE=lobby` hosted as a lobby game over DirectTransport with a second
   client joining. The world doesn't list the mod, so the plugin loads it, and the mod must
