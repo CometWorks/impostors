@@ -5,6 +5,7 @@ the frame is over the limit and says after every frame which billboards fall
 beyond the drawn count.
 
     uv run --no-project --with httpx --with pillow python tests/billboards.py
+    IMP_ONLY=detail ... # zoom in on a distant textured asteroid with other LDR billboards
     IMP_PLUGIN=1 ...    # the client runs the client plugin, the world has no mod
 
 With the mod only, the impostors keep within the server's MaxQuadsPerFrame and
@@ -28,7 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rig  # noqa: E402
 import world  # noqa: E402
 
-PLUGIN = os.environ.get("IMP_PLUGIN") == "1"
+DETAIL = os.environ.get("IMP_ONLY") == "detail"
+PLUGIN = DETAIL or os.environ.get("IMP_PLUGIN") == "1"
 LIMIT = 32768
 # BillboardPriority.Margin of the client plugin
 MARGIN = 2048
@@ -98,7 +100,7 @@ def start():
         CLIENT.name,
         grids=world.GRIDS + world.ZONE_GRIDS,
         zones=world.ZONES,
-        mod=not PLUGIN,
+        mod=DETAIL or not PLUGIN,
     )
     SERVER.prepare([CLIENT.steam_id])
     SERVER.write_plugin_config(
@@ -256,9 +258,56 @@ def run_plugin(quads: int, vanilla: int):
     stress()
 
 
+def detail_order(api):
+    # At 11 km the client has only the impostor. Keep the view and exposure fixed
+    # so the stress billboards are the only difference between the two shots.
+    shots = rig.TEST_ROOT / f"{rig.TASK}-shots"
+    shots.mkdir(exist_ok=True)
+    camera = CLIENT.appdata / "camera.txt"
+    exposure = CLIENT.appdata / "exposure.txt"
+    api.character_teleport(*world.HOME)
+    try:
+        camera.write_text("0 10 0 -90 0 0 0 0 0")
+        exposure.write_text("3")
+        CLIENT.set_fov(5)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            totals, entries = CLIENT.stats()
+            rock = entries.get(world.ROCK_FAR.entity_id, {})
+            if (
+                rock.get("lod") == "64"
+                and rock.get("drawn") == "1"
+                and rock.get("detail") == "1"
+            ):
+                break
+            time.sleep(0.5)
+        else:
+            raise TimeoutError("No detailed RockFar impostor")
+        check("impostor alone in HDR", rock["real"] == "0" and totals["hdr"] == "1")
+        (shots / "alone.png").write_bytes(api.screenshot_bytes(ignore_sprites=True))
+        stress(ldr=800)
+        rows = samples(4)
+        mixed = sum(r["detailframes"] for r in rows)
+        split = sum(r["splitframes"] for r in rows)
+        check(
+            "all textured faces ahead of other LDR billboards",
+            mixed > 0 and split == 0,
+            f"{split} split frames, {mixed} mixed frames",
+        )
+        (shots / "mixed.png").write_bytes(api.screenshot_bytes(ignore_sprites=True))
+    finally:
+        stress()
+        CLIENT.set_fov(None)
+        camera.unlink(missing_ok=True)
+        exposure.unlink(missing_ok=True)
+
+
 def main():
     try:
-        run(start())
+        if DETAIL:
+            detail_order(start())
+        else:
+            run(start())
     finally:
         if os.environ.get("IMP_KEEP") != "1":
             CLIENT.stop()
