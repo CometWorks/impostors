@@ -20,6 +20,10 @@ the whitelist, loading the mod in the game does.
 - `tests/chunks` runs the chunked shape transfer (SE-2527) over a simulated link with loss,
   duplicates, reordering and damaged chunks, no game needed: `dotnet run` in that folder prints
   PASS or FAIL per scenario. Run it after a change to `Common/Chunks.cs`.
+- `tests/offline_grids` reads canned gateway answers of both cluster generations (offline
+  partitions and offline units) through `OfflineGridList`, which the WA's reconcile takes the
+  unloaded grids from (SE-2989), no game needed: `dotnet run` in that folder prints PASS or
+  FAIL per case. Run it after a change to `ServerPlugin/Cluster/OfflineGridList.cs`.
 - `tests/cluster_chunks.py` sends the shapes of six asteroids in chunks through a cluster
   bench's Gateway to a client with only the mod, and times block placement while they arrive.
   `IMP_CHUNKS=0` sends them the old way, `IMP_FAULTS` damages chunks on purpose, and `IMP_LINK`

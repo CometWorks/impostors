@@ -42,6 +42,10 @@ namespace ServerPlugin.Cluster;
 // A grid removed from the game leaves the index with its node's next report. As a safety net
 // the WA reconciles: a record whose grid no node holds and no offline partition lists for a
 // minute goes too, as after a node crash or a failed handover (SE-1145).
+//
+// On a units-only cluster (cluster SE-2946) the PluginSdk shows each unit as a partition
+// (LocateEntity, OwnedPartitions), so "partition" below also means a unit. The offline ones
+// come from the gateway in either form, see OfflineGridList.
 public sealed class ClusterBridge : IShapeCache
 {
     // The plugin's loader id, the manifest Id
@@ -1146,8 +1150,8 @@ public sealed class ClusterBridge : IShapeCache
 
     private static string IndexPath => Path.Combine(ImpostorService.CacheFolder, "index.bin");
 
-    // Async, state on the game thread: the grid records no offline partition lists go to every
-    // node, CensusIds at a time, round the index. One that no node holds is a suspect, and a
+    // Async, state on the game thread: the grid records no offline unit or partition lists go to
+    // every node, CensusIds at a time, round the index. One that no node holds is a suspect, and a
     // suspect for OrphanTicks is dropped. A round that can't ask every node or the gateway
     // changes nothing. Only grids: block safe zones go with their grid's record anyway.
     private async Task Reconcile()
@@ -1216,40 +1220,52 @@ public sealed class ClusterBridge : IShapeCache
         });
     }
 
-    // The grids of the offline partitions, from the gateway's table (Docs/OfflinePartitions.md
-    // of CometWorks/cluster); the PluginSdk has no view of them. Null when it can't be read.
+    // The grids of the offline units or partitions, from the gateway (see OfflineGridList). Null
+    // when the whole list can't be read.
     private async Task<HashSet<long>> OfflineGrids()
     {
 #if NETCOREAPP
         var root = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
         if (string.IsNullOrEmpty(root))
             return null;
+        HashSet<long> grids = null;
+        string problem;
         try
         {
-            using var document = JsonDocument.Parse(
-                await Gateway
-                    .Value.GetStringAsync($"{root}/registry/partitions/offline")
-                    .ConfigureAwait(false)
-            );
-            var grids = new HashSet<long>();
-            foreach (var row in document.RootElement.GetProperty("Partitions").EnumerateArray())
-            foreach (var member in row.GetProperty("Members").EnumerateArray())
-                grids.Add(member.GetInt64());
-            return grids;
+            (grids, problem) = await OfflineGridList
+                .Read(async route =>
+                {
+                    using var answer = await Gateway
+                        .Value.GetAsync(root + route)
+                        .ConfigureAwait(false);
+                    var body = await answer.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return ((int)answer.StatusCode, body);
+                })
+                .ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            gameThread.Enqueue(() =>
-                log.Warning($"cluster index: no offline partitions for the reconcile: {e.Message}")
-            );
-            return null;
+            problem = e.Message;
         }
+        gameThread.Enqueue(() =>
+        {
+            // Once per problem, a round comes every ReconcileTicks
+            if (problem != null && problem != offlineGridsProblem)
+                log.Warning($"cluster index: no offline grids for the reconcile: {problem}");
+            else if (problem == null && offlineGridsProblem != null)
+                log.Info($"cluster index: offline grids for the reconcile again, {grids.Count}");
+            offlineGridsProblem = problem;
+        });
+        return grids;
 #else
         return await Task.FromResult<HashSet<long>>(null);
 #endif
     }
 
 #if NETCOREAPP
+    // Game thread: why the last reconcile round had no offline grids, null when it had them
+    private string offlineGridsProblem;
+
     private static readonly Lazy<HttpClient> Gateway = new(() =>
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };

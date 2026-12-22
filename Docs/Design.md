@@ -1209,13 +1209,21 @@ Magnetar Plugin SDK (`PluginSdk.Clustering`); the client side is unchanged.
   them, and before the change its deletes were ignored for good. Every 5 s the WA broadcasts the
   changes to the nodes (`index`) as consecutive revisions.
 - The WA reconciles every 15 s (SE-1145): it asks every node (`census`) which of its grid
-  records they hold, up to 4000 at a time round the index, leaving out the grids of offline
-  partitions, which it reads from the gateway's table (`CLUSTER_GATEWAY_REGISTRY`, the
-  PluginSdk has no view of them). A record that no node holds for a minute goes, without its
+  records they hold, up to 4000 at a time round the index, leaving out the grids the cluster
+  has unloaded, which it reads from the gateway (`CLUSTER_GATEWAY_REGISTRY`, the PluginSdk has
+  no view of them). `OfflineGridList` reads both generations of the gateway API (SE-2989): the
+  offline partitions' table of clusters up to 0.3.87 (`/registry/partitions/offline`) and the
+  offline units' grids of the units-only cluster (`/registry/units/offline/grids`), where each
+  mechanical group of grids is a unit and the PluginSdk shows the units as partitions. It asks
+  the unit route first every round and the partition route only when the gateway has no unit
+  route (404), so the plugin works before and after the cluster's upgrade and after a
+  rollback. A record that no node holds for a minute goes, without its
   shapes, which the cache keeps by its own rules. That clears what no report ever removes:
   records of a crashed node's deleted grids, of a failed handover, and orphans of a saved index
   whose partition no longer exists. A round that can't ask every node or the gateway changes
-  nothing, so a cluster without the gateway's table never drops a record this way.
+  nothing, so a cluster without the gateway's list never drops a record this way. The same
+  goes while the registry doesn't know the grids of every offline unit yet (`unknown` above 0,
+  the nodes read them from the saves one unit at a time).
 - A node that missed a revision, or started after the last one, loads the whole index in pages
   (`snapshot`).
 - On each node, `RemoteSource` turns the other nodes' records into entries. They skip the
