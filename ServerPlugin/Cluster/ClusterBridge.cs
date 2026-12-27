@@ -1254,25 +1254,36 @@ public sealed class ClusterBridge : IShapeCache
         });
     }
 
+    // The misplaced records of the last round's parked grids that no node has released, by position
+    private readonly Dictionary<long, Vector3D> unreleased = new();
+
     // Game thread: a grid that parked between two reports of its node never reported where it
     // stopped, so its record is on its way there and still moving (SE-3271). The gateway's list has
-    // the place. A record some node reported and has not released is left alone: the grid was
-    // loaded after the list was made, and the node knows better.
+    // the place. A record that some node reported and has not released may be of a grid that was
+    // loaded after the list was made, and then the node knows better. It waits for the next round:
+    // still parked and not reported since, it is only the release that is late, from a node that
+    // went dormant or down.
     private void PlaceParked(Dictionary<long, (double x, double y, double z)?> offline)
     {
         var placed = 0;
+        var before = new Dictionary<long, Vector3D>(unreleased);
+        unreleased.Clear();
         foreach (var (id, place) in offline)
         {
-            if (
-                place is not { } at
-                || !merged.TryGetValue(id, out var current)
-                || current.node != null
-            )
+            if (place is not { } at || !merged.TryGetValue(id, out var current))
                 continue;
             var record = current.record;
             var move = new Vector3D(at.x, at.y, at.z) - record.Position;
             if (move.LengthSquared() <= 1 && record.Velocity.LengthSquared() <= 0.01f)
                 continue;
+            if (
+                current.node != null
+                && !(before.TryGetValue(id, out var was) && was == record.Position)
+            )
+            {
+                unreleased[id] = record.Position;
+                continue;
+            }
             record.Position += move;
             record.AabbCenter += move;
             record.Velocity = Vector3.Zero;
