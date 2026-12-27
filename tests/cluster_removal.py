@@ -387,6 +387,9 @@ def fast_dock(rig: Rig) -> None:
     rig.close(N2, ship)
     rig.docked.discard(ship)
     rig.in_step("fast dock, removed", gone=[ship], kept=[base])
+    # The unit's last save still has the ship, and would bring it back after the crash
+    rig.close(N2, base)
+    rig.in_step("fast dock, station removed", gone=[base, ship])
 
 
 def restart(rig: Rig) -> None:
