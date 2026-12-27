@@ -14,6 +14,7 @@ using Shared.Config;
 using Shared.Impostors;
 using Shared.Logging;
 using VRage.Game.Entity;
+using VRageMath;
 #if NETCOREAPP
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -1188,8 +1189,9 @@ public sealed class ClusterBridge : IShapeCache
         var candidates = new TaskCompletionSource<List<long>>();
         gameThread.Enqueue(() =>
         {
+            PlaceParked(offline);
             var grids = merged
-                .Where(m => m.Value.record.Kind == ImpostorKind.Grid && !offline.Contains(m.Key))
+                .Where(m => m.Value.record.Kind == ImpostorKind.Grid && !offline.ContainsKey(m.Key))
                 .Select(m => m.Key)
                 .OrderBy(id => id)
                 .ToList();
@@ -1241,7 +1243,7 @@ public sealed class ClusterBridge : IShapeCache
             // not count from then when the grid loads again, maybe hours later.
             foreach (
                 var id in suspects
-                    .Keys.Where(id => !merged.ContainsKey(id) || offline.Contains(id))
+                    .Keys.Where(id => !merged.ContainsKey(id) || offline.ContainsKey(id))
                     .ToList()
             )
                 suspects.Remove(id);
@@ -1252,15 +1254,45 @@ public sealed class ClusterBridge : IShapeCache
         });
     }
 
+    // Game thread: a grid that parked between two reports of its node never reported where it
+    // stopped, so its record is on its way there and still moving (SE-3271). The gateway's list has
+    // the place. A record some node reported and has not released is left alone: the grid was
+    // loaded after the list was made, and the node knows better.
+    private void PlaceParked(Dictionary<long, (double x, double y, double z)?> offline)
+    {
+        var placed = 0;
+        foreach (var (id, place) in offline)
+        {
+            if (
+                place is not { } at
+                || !merged.TryGetValue(id, out var current)
+                || current.node != null
+            )
+                continue;
+            var record = current.record;
+            var move = new Vector3D(at.x, at.y, at.z) - record.Position;
+            if (move.LengthSquared() <= 1 && record.Velocity.LengthSquared() <= 0.01f)
+                continue;
+            record.Position += move;
+            record.AabbCenter += move;
+            record.Velocity = Vector3.Zero;
+            merged[id] = (record, null, current.partition);
+            changed.Add(id);
+            placed++;
+        }
+        if (placed > 0)
+            log.Info($"cluster index: placed {placed} parked grids where the gateway has them");
+    }
+
     // The grids of the offline units or partitions, from the gateway (see OfflineGridList). Null
     // when the whole list can't be read.
-    private async Task<HashSet<long>> OfflineGrids()
+    private async Task<Dictionary<long, (double x, double y, double z)?>> OfflineGrids()
     {
 #if NETCOREAPP
         var root = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
         if (string.IsNullOrEmpty(root))
             return null;
-        HashSet<long> grids = null;
+        Dictionary<long, (double x, double y, double z)?> grids = null;
         string problem;
         try
         {
@@ -1290,7 +1322,7 @@ public sealed class ClusterBridge : IShapeCache
         });
         return grids;
 #else
-        return await Task.FromResult<HashSet<long>>(null);
+        return await Task.FromResult<Dictionary<long, (double x, double y, double z)?>>(null);
 #endif
     }
 

@@ -16,18 +16,20 @@ saved index gets three records of grids that never existed. Cluster-Simple gets 
 
 1. seed      the reconcile drops the three made-up records
 2. parked    two grids parked by the cluster keep their records
-3. removed   Carrier by the admin delete, Drone by a plain close (cut, ground down, Hangar), Ghost
+3. away      a grid moves on node-2 and parks before node-2 reported it: the record goes where it
+             parked. Loaded again, its node's reports count
+4. removed   Carrier by the admin delete, Drone by a plain close (cut, ground down, Hangar), Ghost
              parked, then loaded on node-2 and removed there before node-2 reported it
-4. split     a grid splits in two, then the smaller part is removed
-5. merge     two grids merge into one
-6. dock      a ship docks and shows as part of the station, undocks, moves to node-2 and has one
+5. split     a grid splits in two, then the smaller part is removed
+6. merge     two grids merge into one
+7. dock      a ship docks and shows as part of the station, undocks, moves to node-2 and has one
              record, at its new place, until it is removed there. A second ship is removed next to
              a station, whose unit it had joined
-7. fast dock a ship docks on node-2 between two reports, so its old unit ended before the WA heard
+8. fast dock a ship docks on node-2 between two reports, so its old unit ended before the WA heard
              of it: no record stays where the ship was before
-8. restart   the WA restarts on its saved index, with grids parked and loaded
-9. crash     node-2 is killed with a grid of its own, which node-1 takes over
-10. client   a client that joins now gets the impostors of the grids that exist and no other
+9. restart   the WA restarts on its saved index, with grids parked and loaded
+10. crash    node-2 is killed with a grid of its own, which node-1 takes over
+11. client   a client that joins now gets the impostors of the grids that exist and no other
 
 After each step the WA's saved index has to hold exactly the grids that nodes simulate or the
 gateway lists as parked, of those the test made.
@@ -232,6 +234,51 @@ def parked(rig: Rig) -> None:
     rig.in_step("parked", kept=names)
 
 
+def parked_away(rig: Rig) -> None:
+    """A grid moves on node-2 and parks before node-2 reports it, then loads and moves on node-1"""
+    grid = IDS["Parked-2"]
+    x, _, z = SPOTS["Parked-2"]
+
+    def at(y: float):
+        return lambda: abs(index(rig.bench).get(grid, (0, 1e9, 0))[1] - y) < 5
+
+    def move(node: str, y: float) -> None:
+        query = f"/grid-move?entityId={grid}&x={x}&y={y}&z={z}"
+        rig.bench.cluster.node(node, query, "POST")
+
+    rig.load(grid, N2)
+    loaded = cs.wait(lambda: rig.held().get(grid) == N2, 60, 0.5)
+    rig.bench.check("parked away: loaded on node-2", bool(loaded))
+    # Parking takes 2 s and node-2 reports every 5 s: right after a report there is time for both
+    move(N2, 100)
+    reported = cs.wait(at(100), 60, 0.05)
+    rig.bench.check("parked away: node-2 reported the grid", bool(reported))
+    move(N2, 3000)
+    rig.park(grid)
+    away = cs.wait(lambda: rig.row(grid).get("Offline"), 60, 0.2)
+    rig.bench.check("parked away: the unit is offline", bool(away))
+    placed = cs.wait(at(3000), SETTLE, 0.5)
+    rig.bench.check(
+        "parked away: the record is where the grid parked",
+        bool(placed),
+        f"{index(rig.bench).get(grid)}, "
+        + " | ".join(wa_lines(rig.bench, r"cluster index: placed \d+")),
+    )
+    rig.load(grid, N1)
+    cs.wait(lambda: rig.held().get(grid) == N1, 60, 0.05)
+    move(N1, 6000)
+    followed = cs.wait(at(6000), 30, 0.2)
+    wrong = cs.wait(lambda: not at(6000)(), ORPHAN_WAIT, 0.2)
+    rig.bench.check(
+        "parked away: loaded again, the node's report counts and not the list",
+        bool(followed) and not wrong,
+        str(index(rig.bench).get(grid)),
+    )
+    rig.park(grid)
+    cs.wait(lambda: rig.row(grid).get("Offline"), 60, 0.5)
+    rig.in_step("parked away", kept=[grid])
+
+
 def removed(rig: Rig) -> None:
     query = f"/grid-delete?entityId={IDS['Carrier']}&name=Carrier"
     rig.bench.cluster.node(N1, query, "POST")
@@ -415,6 +462,7 @@ def run(bench: Bench, stats_file: Path) -> None:
     steps = [
         seeded,
         parked,
+        parked_away,
         removed,
         split,
         merge,
