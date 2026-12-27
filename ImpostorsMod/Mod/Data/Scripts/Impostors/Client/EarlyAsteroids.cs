@@ -274,7 +274,8 @@ namespace Impostors
             double range,
             double minPixels,
             double drawnRange,
-            int budget
+            int budget,
+            int maxQuads
         )
         {
             if (failed || camera == null)
@@ -282,7 +283,7 @@ namespace Impostors
             try
             {
                 if (tick % 10 == 0 && Due(camera, tick))
-                    Pick(camera, tick, range, minPixels, drawnRange, budget);
+                    Pick(camera, tick, range, minPixels, drawnRange, budget, maxQuads);
                 Load(tick);
             }
             catch (Exception e)
@@ -352,7 +353,8 @@ namespace Impostors
             double range,
             double minPixels,
             double drawnRange,
-            int budget
+            int budget,
+            int maxQuads
         )
         {
             // Levels still loading aren't shown yet, kept they would stay the old view's
@@ -369,6 +371,7 @@ namespace Impostors
                 MaxZoom
             );
             var margin = ViewMargin(camera);
+            var coarse = 0;
 
             candidates.Clear();
             wanted.Clear();
@@ -408,6 +411,8 @@ namespace Impostors
                     radius,
                     margin
                 );
+                if (inView)
+                    coarse += Quads(k, Finer(k, -1));
                 candidates.Add(
                     new Candidate
                     {
@@ -428,6 +433,10 @@ namespace Impostors
             }
 
             budget = Hold(camera, tick, budget);
+            // Grids and distant rocks can exhaust the estimate before the first upgrade.
+            // Let large rocks compete for an eighth of the frame. Draw ranks all shapes together
+            // and drops the smallest ones that do not fit the actual limit.
+            budget = Math.Max(budget, coarse + maxQuads / 8);
 
             dropped.Clear();
             foreach (var impostor in impostors.Values)

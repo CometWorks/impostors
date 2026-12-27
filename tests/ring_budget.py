@@ -177,6 +177,7 @@ def greedy(idx, counted, size, levels, w):
         }
     picked = {i: min(levels[i]) for i in idx}
     quads = sum(levels[i][picked[i]] // 2 for i in idx if counted[i])
+    budget = max(BUDGET, quads + BUDGET // 8)
     steps = []
     for i in idx:
         if not counted[i]:
@@ -195,7 +196,7 @@ def greedy(idx, counted, size, levels, w):
         if i in stuck or picked[i] != a:
             continue
         cost = levels[i][b] // 2 - levels[i][a] // 2
-        if quads + cost > BUDGET:
+        if quads + cost > budget:
             stuck.add(i)
             continue
         quads += cost

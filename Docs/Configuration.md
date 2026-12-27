@@ -48,7 +48,9 @@ Notes:
   them. The server picks the grids' levels to fit the budget together, and the client keeps
   the largest impostors on screen in its view within it. A client with the disk cache, and the
   local player, pick the asteroids' levels themselves from what they got, fitting those in
-  view into the budget the server's impostors in view leave. How the value gets there:
+  view into the space left by the server's impostors. In a dense field the client can load
+  finer shapes for large asteroids and skip smaller impostors at draw time (see
+  [Client-picked levels](Design.md#client-picked-levels-se-971)). How the value gets there:
   - When a client joins, the mod says hello and the server answers with a Welcome that
     carries `MaxQuadsPerFrame`. The mod takes it, capped at 32768.
   - The mod says hello every 30 seconds and every Welcome carries the value again, which

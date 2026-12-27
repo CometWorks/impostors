@@ -859,7 +859,8 @@ namespace Impostors
                     : MyAPIGateway.Session.SessionSettings.ViewDistance,
                 minPixels,
                 local ? camera.FarPlaneDistance : 0,
-                Math.Max(0, maxQuads - used)
+                Math.Max(0, maxQuads - used),
+                maxQuads
             );
         }
 

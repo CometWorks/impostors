@@ -679,6 +679,23 @@ the camera.
 
 `tests/ring_budget.py` replays the pick from the pack's index alone, in half a second.
 
+In a dense view the coarsest shapes alone can cost more than the server's impostors leave.
+The picker then gave even the largest asteroids level 2. It now allows at least one eighth
+of `MaxQuadsPerFrame` for upgrades above that coarse estimate. This affects which shapes
+the client loads. At draw time the renderer still ranks all impostors together and skips
+smaller ones when their camera-facing quads would exceed the frame limit.
+
+`tests/dense_ring` replays a 2880 × 1508 view over Octahedron with 1,121 asteroids on
+screen. It turns away and back with three different amounts of room left by other impostors,
+then checks the ten largest asteroids reach at least level 8 and the view stays stable.
+Run from the repository root on Linux with the Octahedron asteroid pack installed.
+
+```sh
+dotnet build ImpostorsMod -p:RunPostBuildEvent=Never
+dotnet run --project tests/dense_ring -- \
+    ~/.steam/steam/steamapps/workshop/content/244850/3828049259/ImpostorsAsteroidPack.dat
+```
+
 ### Still views keep their levels (SE-1097)
 
 Some ring asteroids switched levels every few seconds while the camera stood still. The pick

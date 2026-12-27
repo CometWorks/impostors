@@ -88,9 +88,11 @@ class Picker:
         return min(self.held)
 
     def pick(self, budget: int) -> dict[int, int]:
+        lv, shown = self.levels, self.shown
         if self.mode == "new":
             budget = self.hold(budget)
-        lv, shown = self.levels, self.shown
+            coarse = sum(quads(lv[i], min(lv[i])) for i in self.ids if self.view[i])
+            budget = max(budget, coarse + BUDGET // 8)
         picked = {}
         total = 0
         for i in self.ids:
