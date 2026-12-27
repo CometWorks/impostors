@@ -1217,7 +1217,8 @@ Magnetar Plugin SDK (`PluginSdk.Clustering`); the client side is unchanged.
   mechanical group of grids is a unit and the PluginSdk shows the units as partitions. It asks
   the unit route first every round and the partition route only when the gateway has no unit
   route (404), so the plugin works before and after the cluster's upgrade and after a
-  rollback. A record that no node holds for a minute goes, without its
+  rollback. Only ready nodes answer, so a round with no answer at all is skipped. A record
+  that no node holds for a minute goes, without its
   shapes, which the cache keeps by its own rules. That clears what no report ever removes:
   records of a crashed node's deleted grids, of a failed handover, and orphans of a saved index
   whose partition no longer exists. A round that can't ask every node or the gateway changes
