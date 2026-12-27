@@ -1208,6 +1208,12 @@ Magnetar Plugin SDK (`PluginSdk.Clustering`); the client side is unchanged.
   grids while it holds the import and releases them with the discard, but the source keeps
   them, and before the change its deletes were ignored for good. Every 5 s the WA broadcasts the
   changes to the nodes (`index`) as consecutive revisions.
+- A grid that parks between two reports of its node never reports where it stopped. So with
+  every reconcile round the WA takes the positions of the parked grids from the gateway's list
+  and sets their speed to 0 (SE-3271). A record its node has not released waits one more round
+  and is corrected if the grid is still parked and the record didn't change: the node may be
+  dormant or gone. If the grid was loaded in the meantime, the node's report is newer than the
+  list and stays. The partition table has no positions.
 - The WA reconciles every 15 s (SE-1145): it asks every node (`census`) which of its grid
   records they hold, up to 4000 at a time round the index, leaving out the grids the cluster
   has unloaded, which it reads from the gateway (`CLUSTER_GATEWAY_REGISTRY`, the PluginSdk has

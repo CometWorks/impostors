@@ -74,6 +74,16 @@ internal static class Program
             202
         );
 
+        // The unit route has the positions, the partition route has none (SE-3271)
+        var places = Read((200, Units), NotAsked).grids;
+        Check(
+            "units, positions",
+            places[72057648144475514] == (40000.5, -12, 7) && places[202] == (0, 0, 0),
+            $"{places[72057648144475514]}"
+        );
+        places = Read((404, ""), (200, Partitions)).grids;
+        Check("partitions, no positions", places.Values.All(p => p == null), "");
+
         // No whole list: unknown, the reconcile skips the round
         Problem("units not all listed", (200, UnitsUnknown), NotAsked, "2 offline units");
         Problem(
@@ -94,7 +104,7 @@ internal static class Program
         Environment.Exit(failures == 0 ? 0 : 1);
     }
 
-    private static (HashSet<long> grids, string problem) Read(
+    private static (Dictionary<long, (double x, double y, double z)?> grids, string problem) Read(
         (int, string) units,
         (int, string) partitions
     ) =>
@@ -119,8 +129,8 @@ internal static class Program
         var (grids, problem) = Read(units, partitions);
         Check(
             name,
-            grids != null && problem == null && grids.SetEquals(expected),
-            grids == null ? problem : string.Join(" ", grids.OrderBy(id => id))
+            grids != null && problem == null && new HashSet<long>(expected).SetEquals(grids.Keys),
+            grids == null ? problem : string.Join(" ", grids.Keys.OrderBy(id => id))
         );
     }
 
