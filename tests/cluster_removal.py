@@ -1,314 +1,495 @@
-"""SE-1145: a grid removed from the game loses its impostor on every node in short order.
+"""SE-1145, SE-2989, SE-3162: a grid removed from the game loses its impostor on every node and
+for every client, and no other grid does.
 
-A node reports the grids it removed to the World Authority with its next report and the WA
-publishes the change to every node with its next publication. Grids could also vanish without
-such a report reaching the index. On octahedron-test (2026-11-06) a failed handover's target
-reported the grids and released them with the discard, while the source kept them; when an
-admin deleted them there later, the WA ignored the deletes, as it took a gone report only from
-the node it had last heard the grid from. A crashed node's deleted grids stay the same way. Since
-SE-1145 the WA applies a delete of a released record, and it reconciles: it asks the nodes
-which of its grid records they hold, leaving out the grids of offline partitions, which the
-gateway lists, and drops a record nobody has held for a while.
+A node reports the grids it removed to the World Authority, which publishes the change to every
+node. Some removals reach no report: a node crashes, or a parked grid is loaded and removed
+before the node has reported it. The WA's reconcile clears those records. It asks the nodes which
+of its grids they hold, leaves out the parked ones, which the gateway lists, and drops a record
+nobody has had for a while. Plugin 1.1.6 read the parked grids from the partition table, which a
+units-only cluster no longer has, so it never dropped any (SE-3162: a taxi at a station).
 
-The cluster's scenario bench runs the WA and two nodes with the NPC sweep and the balancer off.
-The plugin's cluster timers come from the environment (IMPOSTORS_CLUSTER_*_SECONDS): reports
-every tick, a reconcile every second, orphans dropped after 3 s and the index saved every
-second, so the test waits seconds; IMP_FAST=0 keeps the plugin's own timers. The WA's saved
-index gets three orphan records before the start, grids of a partition that no longer exists,
-like the 14 left on octahedron-test. Cluster-Simple, as tests/cluster_scenario.py makes it
-without the stations, gets 27-block grids 40 km out: a yard of three sharing a partition
-(Carrier, Drone, Freighter) and two alone that go offline.
+The cluster's scenario bench runs the WA and two nodes. The cluster timers of the plugin come from
+the environment (IMPOSTORS_CLUSTER_*_SECONDS), so the test waits seconds. node-2 keeps the
+plugin's own 5 s between reports: a grid can be removed there before it was reported. The WA's
+saved index gets three records of grids that never existed. Cluster-Simple gets 27-block grids
+40 km out, each a unit of its own, and the cluster's test plugin adds pairs of small ones.
 
-1. The yard's handover to the other node fails on purpose, through the cluster test plugin's
-   corrupt-import seam, and its hold-import seam keeps the failed import's grids on the target
-   for HOLD seconds before the discard (SE-1167). Without the hold the target discards them
-   about 0.1 s after they arrive, mostly before it has built the yard's impostors. With it the
-   target builds and reports them, then releases them with the discard, as on octahedron-test,
-   where a big partition's failed import held them for 37 s.
-2. The source removes Carrier with the admin delete (/grid-delete) and Drone with a plain Close
-   (/test-close-entity: what cut, grinding, cleanup, Hangar, the shipyard and a merge do).
-3. The balancer resumes, as offline admission needs its partition reports, offline partitions
-   go on with a 2 s grace and the two lone grids go offline; the test waits two orphan periods.
+1. seed      the reconcile drops the three made-up records
+2. parked    two grids parked by the cluster keep their records
+3. away      a grid moves on node-2 and parks before node-2 reported it: the record goes where it
+             parked. Loaded again, its node's reports count
+4. removed   Carrier by the admin delete, Drone by a plain close (cut, ground down, Hangar), Ghost
+             parked, then loaded on node-2 and removed there before node-2 reported it
+5. split     a grid splits in two, then the smaller part is removed
+6. merge     two grids merge into one
+7. dock      a ship docks and shows as part of the station, undocks, moves to node-2 and has one
+             record, at its new place, until it is removed there. A second ship is removed next to
+             a station, whose unit it had joined
+8. fast dock a ship docks on node-2 between two reports, so its old unit ended before the WA heard
+             of it: no record stays where the ship was before
+9. restart   the WA restarts on its saved index, with grids parked and loaded
+10. crash    node-2 is killed with a grid of its own, which node-1 takes over
+11. client   a client that joins now gets the impostors of the grids that exist and no other
 
-Checks: the target held the yard past a report before the discard, each removed grid leaves
-the WA's saved index within 10 s plus its save interval, Carrier's delete was of the released
-record, the reconcile drops the orphans, the WA's saved index lists none of those and still
-lists Freighter and both offline grids. The times go to the output.
+After each step the WA's saved index has to hold exactly the grids that nodes simulate or the
+gateway lists as parked, of those the test made.
 
-Run it from the Test folder of a cluster repository whose test plugin has the hold-import
-seam (main after cluster 0.2.9), as tests/cluster_scenario.py:
+Run it from the Test folder of the cluster repository (0.4.46 or later), as
+tests/cluster_scenario.py:
 
     cd <cluster>/Test && uv run python <impostors>/tests/cluster_removal.py
 
-Prints one PASS or FAIL line per check and the times; the evidence goes to the bench's
-results root.
+Prints one PASS or FAIL line per check and the times; the evidence goes to the bench's results
+root. IMP_CLIENT=0 leaves the client out. IMP_STEPS runs only the named steps, the
+names of their functions here with commas between.
 """
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import struct
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cluster_delete as cd  # noqa: E402
 import cluster_scenario as cs  # noqa: E402  (activates the bench's host environment)
+import hostenv  # noqa: E402
 from bench import Bench  # noqa: E402
-from cluster import ClusterError  # noqa: E402
-from scenarios import _all_partitions, _force_handover  # noqa: E402
+from scenarios_core import _move_unit, _offline_grids, _owners, _unpin  # noqa: E402
 
-PROCESSES = ("wa-1", "node-1", "node-2")
-FAST = os.environ.get("IMP_FAST", "1") != "0"
-TIMERS = {"REPORT": 0.01, "RECONCILE": 1, "ORPHAN": 3, "INDEX_SAVE": 1} if FAST else {}
-REPORT = TIMERS.get("REPORT", 5)
-ORPHAN_WAIT = 2 * (TIMERS.get("ORPHAN", 60) + TIMERS.get("RECONCILE", 15)) + 2 * REPORT
-SAVE_WAIT = TIMERS.get("INDEX_SAVE", 60) + 2 * REPORT + 5
-
-# The failed import's hold on the target: a report and time to build the yard. The gateway
-# gives the whole import 10 s (DirectGateway._http.Timeout), hold included.
-HOLD = REPORT + 2
+N1, N2 = "node-1", "node-2"
+PROCESSES = ("wa-1", N1, N2)
+TIMERS = {"REPORT": 0.01, "RECONCILE": 1, "ORPHAN": 5, "INDEX_SAVE": 1}
+ORPHAN_WAIT = 2 * (TIMERS["ORPHAN"] + TIMERS["RECONCILE"]) + 5
+SETTLE = 90
 Z = 40000.0
-NAMES = ("Carrier", "Drone", "Freighter", "Offline-1", "Offline-2")
+NAMES = ("Parked-1", "Parked-2", "Carrier", "Drone", "Ghost", "Freighter")
 IDS = {n: 130000000000003001 + i for i, n in enumerate(NAMES)}
-YARD = ("Carrier", "Drone", "Freighter")
-OFFLINE = ("Offline-1", "Offline-2")
-REMOVALS = {
-    "Carrier": lambda: f"/grid-delete?entityId={IDS['Carrier']}&name=Carrier",
-    "Drone": lambda: f"/test-close-entity?entity={IDS['Drone']}",
+SPOTS = {n: (3000.0 * i, 0.0, Z) for i, n in enumerate(NAMES)}
+MADE_UP = (130000000000003901, 130000000000003902, 130000000000003903)
+CONFIG = {
+    "npc.sweepSeconds": "0",  # it would delete these ownerless grids
+    "unit.idleSeconds": "3600",  # only the test parks a unit
 }
-ORPHANS = (130000000000003901, 130000000000003902, 130000000000003903)
-GONE_PARTITION = 987654321
-STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)")
-
-
-def position(name: str) -> tuple[float, float, float]:
-    """The yard together at the top of the positive z half circle, the others alone on it, 20 km
-    from the yard: on Cluster-Simple's bench the other half is not on node-1. A lone grid on
-    the yard pushed Carrier off its record, so the source reported it again"""
-    if name in YARD:
-        return 60.0 * YARD.index(name), 0.0, Z
-    angle = (NAMES.index(name) - 2) * math.pi / 3
-    return Z * math.cos(angle), 0.0, Z * math.sin(angle)
+# The pairs of the test plugin have three blocks, and at 40 km a grid is under a pixel
+PLUGIN_CONFIG = (
+    '<?xml version="1.0" encoding="utf-8"?>\n<PluginConfig '
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+    'xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
+    "<MinBlocks>1</MinBlocks><MinPixels>0.01</MinPixels></PluginConfig>\n"
+)
 
 
 def template(root: Path) -> Path:
     cs.STATIONS.clear()
     target = cs.template(root)
     sector = target / "SANDBOX_0_0_0_.sbs"
-    added = "".join(cd.grid_xml(n, IDS[n], position(n)) for n in NAMES)
+    added = "".join(cd.grid_xml(n, IDS[n], SPOTS[n]) for n in NAMES)
     sector.write_text(
         sector.read_text().replace("<SectorObjects>", "<SectorObjects>" + added, 1)
     )
     return target
 
 
-def seed_orphans(bench: Bench, world: Path) -> None:
-    """The WA's saved index with only the orphans, as ClusterBridge.SaveIndex writes it"""
+def seed(bench: Bench, world: Path) -> None:
+    """The WA's saved index with only the made-up records, as ClusterBridge.SaveIndex writes it"""
     path = bench.run_root / "wa-1-data" / cs.CACHE_FOLDER / "index.bin"
     path.parent.mkdir(parents=True, exist_ok=True)
     save = str(bench.run_root / "wa-1-data" / "Saves" / world.name).encode()
-    data = (
-        struct.pack("<iH", 0x31584449, len(save))
-        + save
-        + struct.pack("<i", len(ORPHANS))
-    )
-    for k, orphan in enumerate(ORPHANS):
+    data = struct.pack("<iH", 0x31584449, len(save)) + save
+    data += struct.pack("<i", len(MADE_UP))
+    for k, made_up in enumerate(MADE_UP):
         x, z = 1000.0 * k, -Z
-        shape = (orphan, 1, 1000 + k, x, 0, z, 0, 0, 0, 1, 0, 0, 0, x, 0, z, 4, 4, 4)
-        data += struct.pack("<qBi3d4f3f3d3f", *shape)
-        data += struct.pack("<q", GONE_PARTITION)
+        shape = (made_up, 1, 1000 + k, x, 0, z, 0, 0, 0, 1, 0, 0, 0, x, 0, z, 4, 4, 4)
+        data += struct.pack("<qBi3d4f3f3d3fq", *shape, 987654321)
     path.write_bytes(data)
 
 
-def log_lines(bench: Bench, process: str, pattern: str) -> list[tuple[float, str]]:
-    """A process's matching log lines with their time as epoch seconds (the log writes local time)"""
-    found = []
-    for log in (bench.run_root / f"{process}-data").glob(
-        "SpaceEngineersDedicated_*.log"
-    ):
-        for line in log.read_text(errors="replace").splitlines():
-            if re.search(pattern, line) and (m := STAMP.match(line)):
-                found.append((datetime.fromisoformat(m[1]).timestamp(), line))
-    return found
-
-
-def saved_ids(bench: Bench) -> tuple[set[int], float] | None:
-    """The WA's saved index, None while it is missing or half written"""
+def index(bench: Bench) -> dict[int, tuple[float, float, float]]:
+    """The WA's saved index: grid id to position; empty while it is missing or half written"""
+    path = bench.run_root / "wa-1-data" / cs.CACHE_FOLDER / "index.bin"
     try:
-        return cd.index_ids(bench)
-    except struct.error:
-        return None
+        data = path.read_bytes()
+        offset = 6 + struct.unpack_from("<H", data, 4)[0]
+        count = struct.unpack_from("<i", data, offset)[0]
+        rows = [
+            struct.unpack_from("<qBi3d", data, offset + 4 + k * cd.RECORD)
+            for k in range(count)
+        ]
+    except (FileNotFoundError, struct.error):
+        return {}
+    return {r[0]: r[3:6] for r in rows if r[1] == 1}
 
 
-def owner(bench: Bench, entity_id: int) -> tuple[str, int] | None:
-    """The node and partition holding a grid"""
-    for node in PROCESSES[1:]:
-        for row in bench.cluster.node(node, "/partitions")["partitions"]:
-            if any(m["id"] == entity_id for m in row.get("members") or []):
-                return node, int(row["id"])
-    return None
+def wa_lines(bench: Bench, pattern: str) -> list[str]:
+    return [
+        line
+        for log in (bench.run_root / "wa-1-data").glob("SpaceEngineersDedicated_*.log")
+        for line in log.read_text(errors="replace").splitlines()
+        if re.search(pattern, line)
+    ]
 
 
-def offline_grids(bench: Bench) -> set[int]:
-    table = bench.cluster.get("/registry/partitions/offline")
-    return {
-        m for row in table.get("Partitions") or [] for m in row.get("Members") or []
-    }
+class Rig:
+    def __init__(self, bench: Bench):
+        self.bench = bench
+        self.made = set(IDS.values()) | set(MADE_UP)
+        self.dead: set[str] = set()
+        self.docked: set[int] = set()  # these show as part of what they are docked to
 
-
-def fail_handover(bench: Bench, source: str, target: str, partition: int) -> None:
-    """A failed handover of the yard whose target holds the import HOLD seconds before the
-    discard: reporting every tick, it reports the grids then, and releases them with it
-    """
-    carrier = rf"Impostor[^:]*: id={IDS['Carrier']} "
-    discard = rf"partition={partition} phase=discard"
-    bench.cluster.node(target, "/debug/corrupt-import?field=DisplayName", "POST")
-    bench.cluster.node(target, f"/debug/hold-import?seconds={HOLD}", "POST")
-    started = time.time()
-    try:
-        _force_handover(bench, source, target, partition)
-    except ClusterError as error:  # an aborted handover answers with an error
-        bench.record("handover", {"error": str(error)[:2000]})
-    finally:
-        hold = bench.cluster.node(target, "/debug/hold-import?seconds=0", "POST")
-        bench.cluster.node(target, "/debug/corrupt-import?field=", "POST")
-    stayed = cs.wait(lambda: _all_partitions(bench).get(partition) == source, 60, 0.5)
-    bench.check("the yard's handover failed and it stayed on its source", bool(stayed))
-    discarded = cs.wait(
-        lambda: [t for t, _ in log_lines(bench, target, discard) if t >= started],
-        30,
-        0.5,
-    )
-    built = [t for t, _ in log_lines(bench, target, carrier) if t >= started]
-    held = discarded[0] - built[0] if built and discarded else None
-    bench.record("target", {"built": built, "discarded": discarded, "hold": hold})
-    print(f"  [INFO] the target held the built yard {held} s before the discard")
-    bench.check(
-        "the target held the failed import and reported the yard before the discard",
-        hold.get("held", 0) >= 1 and held is not None and held > REPORT + 1 / 30,
-        f"held {held} s, {hold}",
-    )
-    time.sleep(2 * REPORT + 1)  # the target's released report
-
-
-def run(bench: Bench) -> None:
-    env = bench.cluster.config.node_env_by_id
-    timers = {f"IMPOSTORS_CLUSTER_{k}_SECONDS": str(v) for k, v in TIMERS.items()}
-    for process in PROCESSES:
-        env[process] = {**env.get(process, {}), **timers}
-    bench.cluster.start()
-    bench.cluster.wait_ready()
-    # Through the gateway, whose config document replaces a node's own. The NPC sweep would
-    # delete these ownerless grids.
-    bench.cluster.handover_config({"offline.enabled": "false", "npc.sweepSeconds": "0"})
-    bench.cluster.post("/automatic/pause")  # the only partition move is the forced one
-
-    reported = cs.wait(
-        lambda: (r := saved_ids(bench)) and set(IDS.values()) <= r[0], 300, 0.5
-    )
-    bench.check("the WA's index has every grid", bool(reported))
-    placed = {n: owner(bench, i) for n, i in IDS.items()}
-    bench.record("placed", placed)
-    bench.check(
-        "the yard shares one partition",
-        len({placed[n] for n in YARD}) == 1,
-        str(placed),
-    )
-    source, partition = placed["Carrier"]
-    target = next(p for p in PROCESSES[1:] if p != source)
-    print(f"  [INFO] yard partition {partition} on {source}, handover to {target}")
-
-    fail_handover(bench, source, target, partition)
-
-    removed_at = {}
-    for name, route in REMOVALS.items():
-        removed_at[name] = time.time()
-        bench.record(
-            f"remove-{name}", bench.cluster.node(placed[name][0], route(), "POST")
-        )
-    # The WA deletes a record with the node's next report and saves its index at most
-    # INDEX_SAVE later; the log line has the delete itself (since SE-1145)
-    limit = 10 + TIMERS.get("INDEX_SAVE", 60)
-    for name, at in removed_at.items():
-        gone = cs.wait(
-            lambda: (r := saved_ids(bench)) and IDS[name] not in r[0] and r,
-            limit + 5,
-            0.2,
-        )
-        saved = round(gone[1] - at, 2) if gone else None
-        bench.record(f"saved-{name}", {"seconds": saved})
-        bench.check(
-            f"{name}: gone from the WA's saved index within {limit} s",
-            saved is not None and saved < limit,
-            f"{saved}",
-        )
-        print(f"  [INFO] {name}: {saved} s from the removal to the WA's saved index")
-
-    loaded = log_lines(bench, "wa-1", r"cluster index: loaded \d+ saved records")
-    dropped = cs.wait(
-        lambda: log_lines(bench, "wa-1", r"cluster index: reconcile dropped"),
-        ORPHAN_WAIT,
-        0.5,
-    )
-    delay = dropped[0][0] - loaded[0][0] if loaded and dropped else None
-    bench.record(
-        "delay-orphans",
-        {"seconds": delay, "loaded": loaded[:1], "dropped": dropped or []},
-    )
-    bench.check("the reconcile dropped the orphans", delay is not None, f"{delay}")
-    if delay is not None:
-        print(
-            f"  [INFO] orphans: {delay:.2f} s from the WA loading its index to the reconcile"
-        )
-
-    bench.cluster.post("/automatic/resume")
-    bench.cluster.handover_config(
-        {
-            "offline.enabled": "true",
-            "offline.compensate": "false",
-            "offline.graceSeconds": "2",
-            "offline.minOnlineSeconds": "2",
+    def held(self) -> dict[int, str]:
+        """Grid id to the node that simulates it"""
+        return {
+            m["id"]: node
+            for node in (N1, N2)
+            if node not in self.dead
+            for row in self.bench.cluster.node(node, "/lifecycle-test-units")
+            for m in row["members"]
         }
-    )
-    went = cs.wait(lambda: {IDS[n] for n in OFFLINE} <= offline_grids(bench), 120, 0.5)
-    bench.check("the lone grids' partitions went offline", bool(went))
-    # A reconcile that wrongly took them for orphans has dropped them by then
-    time.sleep(ORPHAN_WAIT)
 
-    gone = {IDS[n] for n in REMOVALS} | set(ORPHANS)
-    kept = {IDS[n] for n in ("Freighter", *OFFLINE)}
-    saved = cs.wait(
-        lambda: (r := saved_ids(bench)) and not gone & r[0] and kept <= r[0] and r,
-        SAVE_WAIT,
-        0.5,
-    ) or saved_ids(bench)
-    listed = saved[0] if saved else set()
-    for name in REMOVALS:
-        bench.check(
-            f"{name} removed: not in the WA's saved index", IDS[name] not in listed
-        )
-    for orphan in ORPHANS:
-        bench.check(
-            f"orphan {orphan}: not in the WA's saved index", orphan not in listed
-        )
-    for name in ("Freighter", *OFFLINE):
-        bench.check(f"{name} kept: in the WA's saved index", IDS[name] in listed)
+    def unit(self, grid: int) -> int:
+        for node in (N1, N2):
+            if node not in self.dead:
+                answer = self.bench.cluster.node(node, f"/partition-of?entity={grid}")
+                if answer.get("unit"):
+                    return answer["unit"]
+        return grid
 
-    released = log_lines(bench, "wa-1", rf"deleted {IDS['Carrier']}, a released record")
-    bench.check(
-        "Carrier's delete was of the failed handover's released record", bool(released)
+    def row(self, unit: int) -> dict:
+        return next((r for r in _owners(self.bench) if r["Unit"] == unit), {})
+
+    def existing(self) -> set[int]:
+        parked = {g for grids in _offline_grids(self.bench).values() for g in grids}
+        return ((set(self.held()) | parked) & self.made) - self.docked
+
+    def load(self, unit: int, node: str) -> None:
+        if self.row(unit).get("Offline"):
+            self.bench.cluster.post(f"/registry/units/load?unit={unit}&node={node}")
+
+    def park(self, unit: int) -> None:
+        self.bench.cluster.post(f"/registry/units/unload?unit={unit}")
+
+    def spawn(self, kind: str, x: float, node: str = N1) -> list[int]:
+        query = f"/rich-test-spawn?kind={kind}&x={x}&y=0&z={Z + 6000}"
+        answer = self.bench.cluster.node(node, query, "POST")
+        self.bench.record(f"spawn-{kind}-{x:.0f}", answer)
+        ids = [g["grid"] for g in answer["grids"]]
+        self.made |= set(ids)
+        return ids
+
+    def act(self, grid: int, action: str) -> dict:
+        query = f"/rich-test-act?grid={grid}&action={action}"
+        return self.bench.cluster.node(self.held()[grid], query, "POST")
+
+    def close(self, node: str, grid: int) -> None:
+        self.bench.cluster.node(node, f"/test-close-entity?entity={grid}", "POST")
+
+    def in_step(self, step: str, gone=(), kept=()) -> None:
+        """The saved index has exactly the test's grids that exist, and still has after the time in
+        which the reconcile would have dropped one it wrongly took for gone"""
+        started = time.monotonic()
+
+        def same():
+            saved = set(index(self.bench)) & self.made
+            exist = self.existing()
+            return saved == exist and not saved & set(gone) and set(kept) <= saved
+
+        reached = cs.wait(same, SETTLE, 0.5)
+        seconds = time.monotonic() - started
+        time.sleep(ORPHAN_WAIT)
+        stayed = cs.wait(same, 5, 0.5)
+        saved, exist = set(index(self.bench)) & self.made, self.existing()
+        detail = (
+            f"{len(saved)} records, {len(exist)} grids; left over {sorted(saved - exist)}, "
+            f"missing {sorted(exist - saved)}, "
+            f"not removed {sorted(exist & set(gone))}, lost {sorted(set(kept) - exist)}"
+        )
+        self.bench.record(f"step-{step}", {"seconds": seconds, "detail": detail})
+        self.bench.check(
+            f"{step}: the index has every grid that exists and no other",
+            bool(reached and stayed),
+            detail,
+        )
+        print(f"  [INFO] {step}: in step after {seconds:.1f} s; {detail}", flush=True)
+
+
+def seeded(rig: Rig) -> None:
+    dropped = cs.wait(
+        lambda: wa_lines(rig.bench, "cluster index: reconcile dropped"), 120, 0.5
+    )  # an empty node ticks at 4 Hz, so node-2 takes a minute to answer its first question
+    rig.bench.check("seed: the reconcile dropped the made-up records", bool(dropped))
+    rig.in_step("seed", gone=MADE_UP, kept=IDS.values())
+
+
+def parked(rig: Rig) -> None:
+    for name in ("Parked-1", "Parked-2", "Ghost"):
+        rig.park(IDS[name])
+    names = [IDS[n] for n in ("Parked-1", "Parked-2", "Ghost")]
+    away = cs.wait(lambda: all(rig.row(i).get("Offline") for i in names), 60, 0.5)
+    rig.bench.check("parked: the units are offline", bool(away))
+    rig.in_step("parked", kept=names)
+
+
+def parked_away(rig: Rig) -> None:
+    """A grid moves on node-2 and parks before node-2 reports it, then loads and moves on node-1"""
+    grid = IDS["Parked-2"]
+    x, _, z = SPOTS["Parked-2"]
+
+    def at(y: float):
+        return lambda: abs(index(rig.bench).get(grid, (0, 1e9, 0))[1] - y) < 5
+
+    def move(node: str, y: float) -> None:
+        query = f"/grid-move?entityId={grid}&x={x}&y={y}&z={z}"
+        rig.bench.cluster.node(node, query, "POST")
+
+    rig.load(grid, N2)
+    loaded = cs.wait(lambda: rig.held().get(grid) == N2, 60, 0.5)
+    rig.bench.check("parked away: loaded on node-2", bool(loaded))
+    # Parking takes 2 s and node-2 reports every 5 s: right after a report there is time for both
+    move(N2, 100)
+    reported = cs.wait(at(100), 60, 0.05)
+    rig.bench.check("parked away: node-2 reported the grid", bool(reported))
+    move(N2, 3000)
+    rig.park(grid)
+    away = cs.wait(lambda: rig.row(grid).get("Offline"), 60, 0.2)
+    rig.bench.check("parked away: the unit is offline", bool(away))
+    placed = cs.wait(at(3000), SETTLE, 0.5)
+    rig.bench.check(
+        "parked away: the record is where the grid parked",
+        bool(placed),
+        f"{index(rig.bench).get(grid)}, "
+        + " | ".join(wa_lines(rig.bench, r"cluster index: placed \d+")),
     )
-    # The WA's own delete, from its log, which it writes late (since SE-1145)
-    for name, at in removed_at.items():
-        line = log_lines(bench, "wa-1", rf"cluster index: \S+ deleted {IDS[name]}\b")
-        deleted = f"{line[0][0] - at:.2f} s" if line else "no log line"
-        print(f"  [INFO] {name}: {deleted} from the removal to the WA's delete")
+    rig.load(grid, N1)
+    cs.wait(lambda: rig.held().get(grid) == N1, 60, 0.05)
+    move(N1, 6000)
+    followed = cs.wait(at(6000), 30, 0.2)
+    wrong = cs.wait(lambda: not at(6000)(), ORPHAN_WAIT, 0.2)
+    rig.bench.check(
+        "parked away: loaded again, the node's report counts and not the list",
+        bool(followed) and not wrong,
+        str(index(rig.bench).get(grid)),
+    )
+    rig.park(grid)
+    cs.wait(lambda: rig.row(grid).get("Offline"), 60, 0.5)
+    rig.in_step("parked away", kept=[grid])
+
+
+def removed(rig: Rig) -> None:
+    query = f"/grid-delete?entityId={IDS['Carrier']}&name=Carrier"
+    rig.bench.cluster.node(N1, query, "POST")
+    rig.close(N1, IDS["Drone"])
+
+    ghost = IDS["Ghost"]
+    rig.load(ghost, N2)
+
+    loaded = cs.wait(lambda: rig.held().get(ghost) == N2, 60, 0.05)
+    rig.close(N2, ghost)
+    rig.bench.check("removed: Ghost loaded on node-2, then closed", bool(loaded))
+    rig.in_step("removed", gone=[IDS[n] for n in ("Carrier", "Drone", "Ghost")])
+    told = wa_lines(rig.bench, rf"cluster index: \S+ deleted {ghost}\b")
+    rig.bench.check(
+        "removed: no node reported Ghost's removal, only the reconcile could clear it",
+        not told,
+        " | ".join(told),
+    )
+
+
+def split(rig: Rig) -> None:
+    before = set(rig.held())
+    query = f"/lifecycle-test-bar?x=-3000&y=0&z={Z}"
+    bar = rig.bench.cluster.node(N1, query, "POST")
+    rig.bench.record("bar", bar)
+    first = cs.wait(lambda: set(rig.held()) - before, 30, 0.5)
+    rig.made |= first
+    rig.in_step("split, whole", kept=first)
+    rig.bench.cluster.node(N1, f"/test-remove-block?entity={bar['middle']}", "POST")
+    parts = cs.wait(lambda: (p := set(rig.held()) - before) and len(p) == 2 and p, 30)
+    rig.bench.check("split: two grids", bool(parts), str(parts))
+    rig.made |= parts or set()
+    rig.in_step("split", kept=parts or ())
+    part = next(iter((parts or set()) - first))
+    rig.close(N1, part)
+    rig.in_step("split, part removed", gone=[part], kept=first)
+
+
+def merge(rig: Rig) -> None:
+    pair = rig.spawn("mergepair", 0)
+    rig.in_step("merge, apart", kept=pair)
+    rig.act(pair[1], "merge-enable")
+    merged = cs.wait(lambda: len(set(pair) & set(rig.held())) == 1, 60, 0.5)
+    rig.bench.check("merge: one grid", bool(merged))
+    rig.in_step("merge")
+
+
+def dock(rig: Rig) -> None:
+    # The connectors are 0.3 m apart: each pair is one unit before they connect
+    base, ship = rig.spawn("connectorpair", 3000)
+    base2, ship2 = rig.spawn("connectorpair", 6000)
+    pairs = [base, ship, base2, ship2]
+    rig.in_step("dock, near", kept=pairs)
+    units = [rig.unit(g) for g in pairs]
+    rig.bench.check(
+        "dock: the ship is in the station's unit",
+        units == [base, base, base2, base2],
+        str(units),
+    )
+    rig.act(ship, "connect")
+    rig.docked.add(ship)
+    rig.in_step("dock, connected", kept=[base, base2, ship2])
+    rig.close(N1, ship2)
+    rig.in_step("dock, removed in the station's unit", gone=[ship2], kept=[base, base2])
+
+    rig.act(ship, "disconnect")
+    rig.docked.discard(ship)
+    query = f"/grid-move?entityId={ship}&x=3000&y=9000&z={Z + 6000}"
+    rig.bench.cluster.node(N1, query, "POST")
+    apart = cs.wait(lambda: rig.unit(ship) == ship, 60, 0.5)
+    rig.bench.check("dock: the ship that left is a unit of its own", bool(apart))
+    _move_unit(rig.bench, ship, N2)
+    rig.in_step("dock, left", kept=[base, ship, base2])
+    place = index(rig.bench).get(ship)
+    rig.bench.check(
+        "dock: the record of the ship that left is at its new place",
+        bool(place) and abs(place[1] - 9000) < 50,
+        str(place),
+    )
+    rig.bench.check(
+        "dock: node-2 has the ship", rig.held().get(ship) == N2, str(rig.held())
+    )
+    rig.close(N2, ship)
+    rig.in_step("dock, left and removed", gone=[ship], kept=[base, base2])
+
+
+def fast_dock(rig: Rig) -> None:
+    """A ship docks between two reports of its node: the node has not told the WA yet that the ship
+    is in the station's unit when the ship becomes part of the station's impostor"""
+    base, ship = rig.spawn("connectorpair", 9000, N2)
+    rig.in_step("fast dock, near", kept=[base, ship])
+    move = f"/grid-move?entityId={ship}&x=9000&z={Z + 6000 - 2.8}&y="
+    rig.bench.cluster.node(N2, move + "2000", "POST")
+    apart = cs.wait(lambda: rig.unit(ship) == ship, 60, 0.5)
+    rig.bench.check("fast dock: the ship is a unit of its own", bool(apart))
+    there = cs.wait(lambda: index(rig.bench).get(ship, (0, 0, 0))[1] > 1990, 60, 0.5)
+    rig.bench.check("fast dock: its record is where it is", bool(there))
+    time.sleep(6)  # the unit it is in now is in a report too
+    rig.bench.cluster.node(N2, move + "0", "POST")
+    locked = cs.wait(
+        lambda: rig.act(ship, "connect").get("status") == "Connected", 20, 0.1
+    )
+    rig.bench.check("fast dock: the ship docked", bool(locked))
+    rig.docked.add(ship)
+    rig.in_step("fast dock, connected", kept=[base])
+    rig.close(N2, ship)
+    rig.docked.discard(ship)
+    rig.in_step("fast dock, removed", gone=[ship], kept=[base])
+    # The unit's last save still has the ship, and would bring it back after the crash
+    rig.close(N2, base)
+    rig.in_step("fast dock, station removed", gone=[base, ship])
+
+
+def restart(rig: Rig) -> None:
+    dropped = len(wa_lines(rig.bench, "cluster index: reconcile dropped"))
+    loads = len(wa_lines(rig.bench, r"cluster index: loaded \d+ saved records"))
+    before = rig.existing()
+    rig.bench.cluster.restart_node("wa-1")
+    loaded = cs.wait(
+        lambda: (
+            len(l := wa_lines(rig.bench, r"cluster index: loaded \d+ saved records"))
+            > loads
+            and l
+        ),
+        300,
+        1,
+    )
+    rig.bench.check("restart: the WA loaded its saved index", bool(loaded))
+    rig.in_step("restart", kept=before)
+    now = wa_lines(rig.bench, "cluster index: reconcile dropped")
+    rig.bench.check(
+        "restart: the reconcile dropped nothing", len(now) == dropped, str(now)
+    )
+
+
+def crash(rig: Rig) -> None:
+    freighter = IDS["Freighter"]
+    _move_unit(rig.bench, freighter, N2)
+    _unpin(rig.bench, freighter)
+    before = rig.existing()
+    rig.bench.cluster.kill(N2)
+    rig.dead.add(N2)
+    taken = cs.wait(lambda: rig.held().get(freighter) == N1, 240, 1)
+    rig.bench.check("crash: node-1 took the grid over", bool(taken))
+    rig.in_step("crash", kept=before)
+
+
+def client(rig: Rig, stats_file: Path) -> None:
+    rig.bench.start_client(cs.CLIENT_ID)
+    rig.bench.wait_spawned(cs.CLIENT_ID)
+
+    def rows():
+        return {i for i in cs.stats(stats_file) if i in rig.made}
+
+    # The game's trash collector may take a small grid of the test when a player is online
+    cs.wait(lambda: rows() == rig.existing(), 120, 1)
+    shown, exist = rows(), rig.existing()
+    rig.bench.record("client", cs.stats(stats_file))
+    rig.bench.check(
+        "client: it has the impostor of every grid that exists and of no other",
+        bool(shown) and shown == exist,
+        f"{len(shown)} impostors, {len(exist)} grids; left over {sorted(shown - exist)}, "
+        f"missing {sorted(exist - shown)}",
+    )
+
+
+def run(bench: Bench, stats_file: Path) -> None:
+    env = bench.cluster.config.node_env_by_id
+    for process in PROCESSES:
+        timers = {k: v for k, v in TIMERS.items() if process != N2 or k != "REPORT"}
+        env[process] = {
+            **env.get(process, {}),
+            **{f"IMPOSTORS_CLUSTER_{k}_SECONDS": str(v) for k, v in timers.items()},
+        }
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
+    bench.cluster.handover_config(CONFIG)
+    rig = Rig(bench)
+    for unit in IDS.values():
+        rig.load(unit, N1)
+    ready = cs.wait(lambda: set(IDS.values()) <= set(rig.held()), 120, 1)
+    bench.check("every grid is loaded", bool(ready), str(rig.held()))
+
+    steps = [
+        seeded,
+        parked,
+        parked_away,
+        removed,
+        split,
+        merge,
+        dock,
+        fast_dock,
+        restart,
+        crash,
+    ]
+    if os.environ.get("IMP_CLIENT", "1") != "0":
+
+        def joins(rig: Rig) -> None:
+            client(rig, stats_file)
+
+        steps.append(joins)
+    only = os.environ.get("IMP_STEPS", "")
+    if only:
+        steps = [s for s in steps if s.__name__ in only.split(",")]
+    for step in steps:
+        try:
+            step(rig)
+        except Exception as error:  # noqa: BLE001 -- the other steps stand alone
+            bench.check(
+                f"{step.__name__}: no error", False, f"{type(error).__name__}: {error}"
+            )
 
 
 def main() -> None:
@@ -317,7 +498,7 @@ def main() -> None:
     world = template(results)
     bench = Bench(
         "IMPOSTORS-CLUSTER-REMOVAL",
-        "Removed grids and orphan records lose their impostors across a cluster",
+        "Removed grids lose their impostors across a cluster, existing ones keep them",
         "1",
         results_root=results,
         regular_nodes=2,
@@ -327,10 +508,14 @@ def main() -> None:
     try:
         bench.cluster.kill()
         bench.cluster.prepare(wipe=True)
+        hostenv.repoint_cached_assets()
         cs.PROCESSES = PROCESSES
-        cs.stage(bench)
-        seed_orphans(bench, world)
-        run(bench)
+        stats_file = cs.stage(bench)
+        for process in PROCESSES:
+            path = bench.run_root / f"{process}-data" / "Impostors.cfg"
+            path.write_text(PLUGIN_CONFIG)
+        seed(bench, world)
+        run(bench, stats_file)
     except Exception as error:  # noqa: BLE001 -- reported as a failed check
         bench.check("no error", False, f"{type(error).__name__}: {error}")
     finally:

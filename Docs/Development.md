@@ -20,6 +20,10 @@ the whitelist, loading the mod in the game does.
 - `tests/chunks` runs the chunked shape transfer (SE-2527) over a simulated link with loss,
   duplicates, reordering and damaged chunks, no game needed: `dotnet run` in that folder prints
   PASS or FAIL per scenario. Run it after a change to `Common/Chunks.cs`.
+- `tests/offline_grids` reads canned gateway answers of both cluster generations (offline
+  partitions and offline units) through `OfflineGridList`, which the WA's reconcile takes the
+  unloaded grids from (SE-2989), no game needed: `dotnet run` in that folder prints PASS or
+  FAIL per case. Run it after a change to `ServerPlugin/Cluster/OfflineGridList.cs`.
 - `tests/cluster_chunks.py` sends the shapes of six asteroids in chunks through a cluster
   bench's Gateway to a client with only the mod, and times block placement while they arrive.
   `IMP_CHUNKS=0` sends them the old way, `IMP_FAULTS` damages chunks on purpose, and `IMP_LINK`
@@ -180,14 +184,14 @@ the whitelist, loading the mod in the game does.
 - `tests/cluster_delete.py` deletes grids on a cluster node, alone in their partition and in
   partitions a split renumbers right after, and checks that the WA's index, which every
   node's far view reads, drops them and keeps the others (SE-1090).
-- `tests/cluster_removal.py` fails a handover on purpose, with the target holding the failed
-  import's grids for a few seconds (the cluster test plugin's hold-import seam, SE-1167), so it
-  reports and then releases them. It removes grids on the source node two ways (admin delete,
-  plain close), seeds the WA's saved index with orphan records and lets two partitions go
-  offline. It checks that the WA's index drops the removed grids and the orphans and keeps the
-  offline grids, and prints the time each took (SE-1145). It sets the plugin's cluster timers
-  (`IMPOSTORS_CLUSTER_*_SECONDS`) to seconds, so it waits seconds where the defaults wait
-  minutes; `IMP_FAST=0` keeps the defaults.
+- `tests/cluster_removal.py` checks on a units-only cluster (0.4.46 or later) that the WA's
+  index always has the grids that exist and no others (SE-1145, SE-3162). It parks grids,
+  removes them on a node and right after loading, splits, merges and docks them, one of them
+  between two reports of its node, moves one to the other node, restarts the WA and kills a node. A client that joins at the end must get the
+  impostors of the grids that exist and of no other. The WA's saved index starts with records
+  of grids that never existed, which the reconcile has to drop. The plugin's cluster timers
+  (`IMPOSTORS_CLUSTER_*_SECONDS`) are set to seconds. A run takes about 10 minutes;
+  `IMP_CLIENT=0` leaves the client out, `IMP_STEPS` picks steps.
 - `tests/shutdown.py` checks the server's shutdown (SE-676): the server starts the service and
   gets a SIGTERM, which disposes the plugins off the game thread. The log must have no
   "Dispose failed", and the test probe must find the service's state cleared.

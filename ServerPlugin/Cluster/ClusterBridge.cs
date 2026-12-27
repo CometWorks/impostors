@@ -14,6 +14,7 @@ using Shared.Config;
 using Shared.Impostors;
 using Shared.Logging;
 using VRage.Game.Entity;
+using VRageMath;
 #if NETCOREAPP
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -42,6 +43,10 @@ namespace ServerPlugin.Cluster;
 // A grid removed from the game leaves the index with its node's next report. As a safety net
 // the WA reconciles: a record whose grid no node holds and no offline partition lists for a
 // minute goes too, as after a node crash or a failed handover (SE-1145).
+//
+// On a units-only cluster (cluster SE-2946) the PluginSdk shows each unit as a partition
+// (LocateEntity, OwnedPartitions), so "partition" below also means a unit. The offline ones
+// come from the gateway in either form, see OfflineGridList.
 public sealed class ClusterBridge : IShapeCache
 {
     // The plugin's loader id, the manifest Id
@@ -341,16 +346,22 @@ public sealed class ClusterBridge : IShapeCache
         return (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), active.GetMethod);
     }
 
-    // Game thread: which of the WA's suspect grids this node holds
+    // Game thread: which of the WA's suspect grids this node holds, without the docked ones, whose
+    // record is a leftover
     private Task<byte[]> OnCensus(PluginMessage message)
     {
         var r = new ByteReader(message.Payload);
         var count = r.Int();
         var held = new List<long>();
+        var docked = DockedGrids();
         for (var i = 0; i < count; i++)
         {
             var id = r.Long();
-            if (MyEntities.TryGetEntityById(id, out var entity) && !entity.MarkedForClose)
+            if (
+                MyEntities.TryGetEntityById(id, out var entity)
+                && !entity.MarkedForClose
+                && !docked.Contains(id)
+            )
                 held.Add(id);
         }
         var w = new ByteWriter(4 + held.Count * 8);
@@ -417,10 +428,13 @@ public sealed class ClusterBridge : IShapeCache
         foreach (var partition in owned.Keys.Where(p => !ownedSince.ContainsKey(p)).ToList())
             ownedSince[partition] = tick;
         // Gone from this node: released when the cluster closed it or its partition left the node
-        // (handover or offline), so the WA keeps the record, deleted otherwise
+        // (handover or offline), so the WA keeps the record, deleted otherwise. A ship that docked
+        // is deleted: its unit ended by joining the station's, which looks like one that left
+        // (SE-3162).
+        var docked = DockedGrids();
         var gone = acked
             .Keys.Where(id => !current.ContainsKey(id))
-            .Select(id => (id, released: Released(id, owned)))
+            .Select(id => (id, released: !docked.Contains(id) && Released(id, owned)))
             .ToList();
 
         var newShapes = current
@@ -442,6 +456,22 @@ public sealed class ClusterBridge : IShapeCache
             .Select(r => partitions.TryGetValue(r.Id, out var p) ? p : 0)
             .ToList();
         busy = SendReport(upserts, upsertPartitions, gone, complete, newShapes);
+    }
+
+    // The grids on this node that show as part of another grid's impostor. A record of their own
+    // is from before they docked.
+    private static HashSet<long> DockedGrids()
+    {
+        var docked = new HashSet<long>();
+        foreach (var entry in ImpostorService.Instance?.Entries ?? [])
+        {
+            if (entry.Source.Remote || entry.Tag is not MyCubeGrid[] grids)
+                continue;
+            foreach (var grid in grids)
+                if (grid.EntityId != entry.Id)
+                    docked.Add(grid.EntityId);
+        }
+        return docked;
     }
 
     private bool Released(long id, Dictionary<ulong, long> owned)
@@ -1146,8 +1176,8 @@ public sealed class ClusterBridge : IShapeCache
 
     private static string IndexPath => Path.Combine(ImpostorService.CacheFolder, "index.bin");
 
-    // Async, state on the game thread: the grid records no offline partition lists go to every
-    // node, CensusIds at a time, round the index. One that no node holds is a suspect, and a
+    // Async, state on the game thread: the grid records no offline unit or partition lists go to
+    // every node, CensusIds at a time, round the index. One that no node holds is a suspect, and a
     // suspect for OrphanTicks is dropped. A round that can't ask every node or the gateway
     // changes nothing. Only grids: block safe zones go with their grid's record anyway.
     private async Task Reconcile()
@@ -1159,8 +1189,9 @@ public sealed class ClusterBridge : IShapeCache
         var candidates = new TaskCompletionSource<List<long>>();
         gameThread.Enqueue(() =>
         {
+            PlaceParked(offline);
             var grids = merged
-                .Where(m => m.Value.record.Kind == ImpostorKind.Grid && !offline.Contains(m.Key))
+                .Where(m => m.Value.record.Kind == ImpostorKind.Grid && !offline.ContainsKey(m.Key))
                 .Select(m => m.Key)
                 .OrderBy(id => id)
                 .ToList();
@@ -1180,7 +1211,8 @@ public sealed class ClusterBridge : IShapeCache
         var census = await cluster
             .BroadcastAsync(TopicCensus, w.ToArray(), Guid.NewGuid(), Timeout, false)
             .ConfigureAwait(false);
-        if (census.Code != PluginResultCode.Success)
+        // Only ready nodes are asked, so with none ready yet nobody has said anything
+        if (census.Code != PluginResultCode.Success || census.Nodes.Count == 0)
             return;
         var held = new HashSet<long>();
         foreach (var answer in census.Nodes.Values)
@@ -1207,49 +1239,108 @@ public sealed class ClusterBridge : IShapeCache
                     dropped++;
                 }
             }
-            foreach (var id in suspects.Keys.Where(id => !merged.ContainsKey(id)).ToList())
+            // A grid that parked between the two questions is a suspect of that one round. It must
+            // not count from then when the grid loads again, maybe hours later.
+            foreach (
+                var id in suspects
+                    .Keys.Where(id => !merged.ContainsKey(id) || offline.ContainsKey(id))
+                    .ToList()
+            )
                 suspects.Remove(id);
             if (dropped > 0)
                 log.Info(
-                    $"cluster index: reconcile dropped {dropped} records no node or offline partition has"
+                    $"cluster index: reconcile dropped {dropped} records no node or offline unit has"
                 );
         });
     }
 
-    // The grids of the offline partitions, from the gateway's table (Docs/OfflinePartitions.md
-    // of CometWorks/cluster); the PluginSdk has no view of them. Null when it can't be read.
-    private async Task<HashSet<long>> OfflineGrids()
+    // The misplaced records of the last round's parked grids that no node has released, by position
+    private readonly Dictionary<long, Vector3D> unreleased = new();
+
+    // Game thread: a grid that parked between two reports of its node never reported where it
+    // stopped, so its record is on its way there and still moving (SE-3271). The gateway's list has
+    // the place. A record that some node reported and has not released may be of a grid that was
+    // loaded after the list was made, and then the node knows better. It waits for the next round:
+    // still parked and not reported since, it is only the release that is late, from a node that
+    // went dormant or down.
+    private void PlaceParked(Dictionary<long, (double x, double y, double z)?> offline)
+    {
+        var placed = 0;
+        var before = new Dictionary<long, Vector3D>(unreleased);
+        unreleased.Clear();
+        foreach (var (id, place) in offline)
+        {
+            if (place is not { } at || !merged.TryGetValue(id, out var current))
+                continue;
+            var record = current.record;
+            var move = new Vector3D(at.x, at.y, at.z) - record.Position;
+            if (move.LengthSquared() <= 1 && record.Velocity.LengthSquared() <= 0.01f)
+                continue;
+            if (
+                current.node != null
+                && !(before.TryGetValue(id, out var was) && was == record.Position)
+            )
+            {
+                unreleased[id] = record.Position;
+                continue;
+            }
+            record.Position += move;
+            record.AabbCenter += move;
+            record.Velocity = Vector3.Zero;
+            merged[id] = (record, null, current.partition);
+            changed.Add(id);
+            placed++;
+        }
+        if (placed > 0)
+            log.Info($"cluster index: placed {placed} parked grids where the gateway has them");
+    }
+
+    // The grids of the offline units or partitions, from the gateway (see OfflineGridList). Null
+    // when the whole list can't be read.
+    private async Task<Dictionary<long, (double x, double y, double z)?>> OfflineGrids()
     {
 #if NETCOREAPP
         var root = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
         if (string.IsNullOrEmpty(root))
             return null;
+        Dictionary<long, (double x, double y, double z)?> grids = null;
+        string problem;
         try
         {
-            using var document = JsonDocument.Parse(
-                await Gateway
-                    .Value.GetStringAsync($"{root}/registry/partitions/offline")
-                    .ConfigureAwait(false)
-            );
-            var grids = new HashSet<long>();
-            foreach (var row in document.RootElement.GetProperty("Partitions").EnumerateArray())
-            foreach (var member in row.GetProperty("Members").EnumerateArray())
-                grids.Add(member.GetInt64());
-            return grids;
+            (grids, problem) = await OfflineGridList
+                .Read(async route =>
+                {
+                    using var answer = await Gateway
+                        .Value.GetAsync(root + route)
+                        .ConfigureAwait(false);
+                    var body = await answer.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return ((int)answer.StatusCode, body);
+                })
+                .ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            gameThread.Enqueue(() =>
-                log.Warning($"cluster index: no offline partitions for the reconcile: {e.Message}")
-            );
-            return null;
+            problem = e.Message;
         }
+        gameThread.Enqueue(() =>
+        {
+            // Once per problem, a round comes every ReconcileTicks
+            if (problem != null && problem != offlineGridsProblem)
+                log.Warning($"cluster index: no offline grids for the reconcile: {problem}");
+            else if (problem == null && offlineGridsProblem != null)
+                log.Info($"cluster index: offline grids for the reconcile again, {grids.Count}");
+            offlineGridsProblem = problem;
+        });
+        return grids;
 #else
-        return await Task.FromResult<HashSet<long>>(null);
+        return await Task.FromResult<Dictionary<long, (double x, double y, double z)?>>(null);
 #endif
     }
 
 #if NETCOREAPP
+    // Game thread: why the last reconcile round had no offline grids, null when it had them
+    private string offlineGridsProblem;
+
     private static readonly Lazy<HttpClient> Gateway = new(() =>
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
