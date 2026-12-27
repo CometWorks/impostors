@@ -1184,7 +1184,8 @@ public sealed class ClusterBridge : IShapeCache
         var census = await cluster
             .BroadcastAsync(TopicCensus, w.ToArray(), Guid.NewGuid(), Timeout, false)
             .ConfigureAwait(false);
-        if (census.Code != PluginResultCode.Success)
+        // Only ready nodes are asked, so with none ready yet nobody has said anything
+        if (census.Code != PluginResultCode.Success || census.Nodes.Count == 0)
             return;
         var held = new HashSet<long>();
         foreach (var answer in census.Nodes.Values)
@@ -1211,11 +1212,17 @@ public sealed class ClusterBridge : IShapeCache
                     dropped++;
                 }
             }
-            foreach (var id in suspects.Keys.Where(id => !merged.ContainsKey(id)).ToList())
+            // A grid that parked between the two questions is a suspect of that one round. It must
+            // not count from then when the grid loads again, maybe hours later.
+            foreach (
+                var id in suspects
+                    .Keys.Where(id => !merged.ContainsKey(id) || offline.Contains(id))
+                    .ToList()
+            )
                 suspects.Remove(id);
             if (dropped > 0)
                 log.Info(
-                    $"cluster index: reconcile dropped {dropped} records no node or offline partition has"
+                    $"cluster index: reconcile dropped {dropped} records no node or offline unit has"
                 );
         });
     }
