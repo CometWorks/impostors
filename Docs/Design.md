@@ -1218,7 +1218,8 @@ Magnetar Plugin SDK (`PluginSdk.Clustering`); the client side is unchanged.
   the unit route first every round and the partition route only when the gateway has no unit
   route (404), so the plugin works before and after the cluster's upgrade and after a
   rollback. Only ready nodes answer, so a round with no answer at all is skipped. A record
-  that no node holds for a minute goes, without its
+  that no node holds for a minute goes. A docked ship counts as not held, because it shows as
+  part of what it is docked to and a record of its own is from before (SE-3162). It goes without its
   shapes, which the cache keeps by its own rules. That clears what no report ever removes:
   records of a crashed node's deleted grids, of a failed handover, and orphans of a saved index
   whose partition no longer exists. A round that can't ask every node or the gateway changes

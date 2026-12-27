@@ -186,12 +186,12 @@ the whitelist, loading the mod in the game does.
   node's far view reads, drops them and keeps the others (SE-1090).
 - `tests/cluster_removal.py` checks on a units-only cluster (0.4.46 or later) that the WA's
   index always has the grids that exist and no others (SE-1145, SE-3162). It parks grids,
-  removes them on a node and right after loading, splits, merges and docks them, moves one to
-  the other node, restarts the WA and kills a node. A client that joins at the end must get the
+  removes them on a node and right after loading, splits, merges and docks them, one of them
+  between two reports of its node, moves one to the other node, restarts the WA and kills a node. A client that joins at the end must get the
   impostors of the grids that exist and of no other. The WA's saved index starts with records
   of grids that never existed, which the reconcile has to drop. The plugin's cluster timers
-  (`IMPOSTORS_CLUSTER_*_SECONDS`) are set to seconds. A run takes about 9 minutes;
-  `IMP_CLIENT=0` leaves the client out.
+  (`IMPOSTORS_CLUSTER_*_SECONDS`) are set to seconds. A run takes about 10 minutes;
+  `IMP_CLIENT=0` leaves the client out, `IMP_STEPS` picks steps.
 - `tests/shutdown.py` checks the server's shutdown (SE-676): the server starts the service and
   gets a SIGTERM, which disposes the plugins off the game thread. The log must have no
   "Dispose failed", and the test probe must find the service's state cleared.

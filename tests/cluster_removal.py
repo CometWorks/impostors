@@ -38,7 +38,8 @@ tests/cluster_scenario.py:
     cd <cluster>/Test && uv run python <impostors>/tests/cluster_removal.py
 
 Prints one PASS or FAIL line per check and the times; the evidence goes to the bench's results
-root. IMP_CLIENT=0 leaves the client out.
+root. IMP_CLIENT=0 leaves the client out. IMP_STEPS runs only the named steps, the
+names of their functions here with commas between.
 """
 
 from __future__ import annotations
@@ -336,6 +337,9 @@ def fast_dock(rig: Rig) -> None:
     rig.bench.check("fast dock: the ship docked", bool(locked))
     rig.docked.add(ship)
     rig.in_step("fast dock, connected", kept=[base])
+    rig.close(N2, ship)
+    rig.docked.discard(ship)
+    rig.in_step("fast dock, removed", gone=[ship], kept=[base])
 
 
 def restart(rig: Rig) -> None:
@@ -408,15 +412,33 @@ def run(bench: Bench, stats_file: Path) -> None:
     ready = cs.wait(lambda: set(IDS.values()) <= set(rig.held()), 120, 1)
     bench.check("every grid is loaded", bool(ready), str(rig.held()))
 
-    steps = [seeded, parked, removed, split, merge, dock, fast_dock, restart, crash]
+    steps = [
+        seeded,
+        parked,
+        removed,
+        split,
+        merge,
+        dock,
+        fast_dock,
+        restart,
+        crash,
+    ]
     if os.environ.get("IMP_CLIENT", "1") != "0":
-        steps.append(lambda r: client(r, stats_file))
+
+        def joins(rig: Rig) -> None:
+            client(rig, stats_file)
+
+        steps.append(joins)
+    only = os.environ.get("IMP_STEPS", "")
+    if only:
+        steps = [s for s in steps if s.__name__ in only.split(",")]
     for step in steps:
         try:
             step(rig)
         except Exception as error:  # noqa: BLE001 -- the other steps stand alone
-            name = getattr(step, "__name__", "client")
-            bench.check(f"{name}: no error", False, f"{type(error).__name__}: {error}")
+            bench.check(
+                f"{step.__name__}: no error", False, f"{type(error).__name__}: {error}"
+            )
 
 
 def main() -> None:
