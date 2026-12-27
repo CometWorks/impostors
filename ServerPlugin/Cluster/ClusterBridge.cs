@@ -345,16 +345,22 @@ public sealed class ClusterBridge : IShapeCache
         return (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), active.GetMethod);
     }
 
-    // Game thread: which of the WA's suspect grids this node holds
+    // Game thread: which of the WA's suspect grids this node holds, without the docked ones, whose
+    // record is a leftover
     private Task<byte[]> OnCensus(PluginMessage message)
     {
         var r = new ByteReader(message.Payload);
         var count = r.Int();
         var held = new List<long>();
+        var docked = DockedGrids();
         for (var i = 0; i < count; i++)
         {
             var id = r.Long();
-            if (MyEntities.TryGetEntityById(id, out var entity) && !entity.MarkedForClose)
+            if (
+                MyEntities.TryGetEntityById(id, out var entity)
+                && !entity.MarkedForClose
+                && !docked.Contains(id)
+            )
                 held.Add(id);
         }
         var w = new ByteWriter(4 + held.Count * 8);
@@ -421,10 +427,13 @@ public sealed class ClusterBridge : IShapeCache
         foreach (var partition in owned.Keys.Where(p => !ownedSince.ContainsKey(p)).ToList())
             ownedSince[partition] = tick;
         // Gone from this node: released when the cluster closed it or its partition left the node
-        // (handover or offline), so the WA keeps the record, deleted otherwise
+        // (handover or offline), so the WA keeps the record, deleted otherwise. A ship that docked
+        // is deleted: its unit ended by joining the station's, which looks like one that left
+        // (SE-3162).
+        var docked = DockedGrids();
         var gone = acked
             .Keys.Where(id => !current.ContainsKey(id))
-            .Select(id => (id, released: Released(id, owned)))
+            .Select(id => (id, released: !docked.Contains(id) && Released(id, owned)))
             .ToList();
 
         var newShapes = current
@@ -446,6 +455,22 @@ public sealed class ClusterBridge : IShapeCache
             .Select(r => partitions.TryGetValue(r.Id, out var p) ? p : 0)
             .ToList();
         busy = SendReport(upserts, upsertPartitions, gone, complete, newShapes);
+    }
+
+    // The grids on this node that show as part of another grid's impostor. A record of their own
+    // is from before they docked.
+    private static HashSet<long> DockedGrids()
+    {
+        var docked = new HashSet<long>();
+        foreach (var entry in ImpostorService.Instance?.Entries ?? [])
+        {
+            if (entry.Source.Remote || entry.Tag is not MyCubeGrid[] grids)
+                continue;
+            foreach (var grid in grids)
+                if (grid.EntityId != entry.Id)
+                    docked.Add(grid.EntityId);
+        }
+        return docked;
     }
 
     private bool Released(long id, Dictionary<ulong, long> owned)

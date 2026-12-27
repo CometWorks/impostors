@@ -23,9 +23,11 @@ saved index gets three records of grids that never existed. Cluster-Simple gets 
 6. dock      a ship docks and shows as part of the station, undocks, moves to node-2 and has one
              record, at its new place, until it is removed there. A second ship is removed next to
              a station, whose unit it had joined
-7. restart   the WA restarts on its saved index, with grids parked and loaded
-8. crash     node-2 is killed with a grid of its own, which node-1 takes over
-9. client    a client that joins now gets the impostors of the grids that exist and no other
+7. fast dock a ship docks on node-2 between two reports, so its old unit ended before the WA heard
+             of it: no record stays where the ship was before
+8. restart   the WA restarts on its saved index, with grids parked and loaded
+9. crash     node-2 is killed with a grid of its own, which node-1 takes over
+10. client   a client that joins now gets the impostors of the grids that exist and no other
 
 After each step the WA's saved index has to hold exactly the grids that nodes simulate or the
 gateway lists as parked, of those the test made.
@@ -168,9 +170,9 @@ class Rig:
     def park(self, unit: int) -> None:
         self.bench.cluster.post(f"/registry/units/unload?unit={unit}")
 
-    def spawn(self, kind: str, x: float) -> list[int]:
+    def spawn(self, kind: str, x: float, node: str = N1) -> list[int]:
         query = f"/rich-test-spawn?kind={kind}&x={x}&y=0&z={Z + 6000}"
-        answer = self.bench.cluster.node(N1, query, "POST")
+        answer = self.bench.cluster.node(node, query, "POST")
         self.bench.record(f"spawn-{kind}-{x:.0f}", answer)
         ids = [g["grid"] for g in answer["grids"]]
         self.made |= set(ids)
@@ -315,6 +317,27 @@ def dock(rig: Rig) -> None:
     rig.in_step("dock, left and removed", gone=[ship], kept=[base, base2])
 
 
+def fast_dock(rig: Rig) -> None:
+    """A ship docks between two reports of its node: the node has not told the WA yet that the ship
+    is in the station's unit when the ship becomes part of the station's impostor"""
+    base, ship = rig.spawn("connectorpair", 9000, N2)
+    rig.in_step("fast dock, near", kept=[base, ship])
+    move = f"/grid-move?entityId={ship}&x=9000&z={Z + 6000 - 2.8}&y="
+    rig.bench.cluster.node(N2, move + "2000", "POST")
+    apart = cs.wait(lambda: rig.unit(ship) == ship, 60, 0.5)
+    rig.bench.check("fast dock: the ship is a unit of its own", bool(apart))
+    there = cs.wait(lambda: index(rig.bench).get(ship, (0, 0, 0))[1] > 1990, 60, 0.5)
+    rig.bench.check("fast dock: its record is where it is", bool(there))
+    time.sleep(6)  # the unit it is in now is in a report too
+    rig.bench.cluster.node(N2, move + "0", "POST")
+    locked = cs.wait(
+        lambda: rig.act(ship, "connect").get("status") == "Connected", 20, 0.1
+    )
+    rig.bench.check("fast dock: the ship docked", bool(locked))
+    rig.docked.add(ship)
+    rig.in_step("fast dock, connected", kept=[base])
+
+
 def restart(rig: Rig) -> None:
     dropped = len(wa_lines(rig.bench, "cluster index: reconcile dropped"))
     loads = len(wa_lines(rig.bench, r"cluster index: loaded \d+ saved records"))
@@ -385,7 +408,7 @@ def run(bench: Bench, stats_file: Path) -> None:
     ready = cs.wait(lambda: set(IDS.values()) <= set(rig.held()), 120, 1)
     bench.check("every grid is loaded", bool(ready), str(rig.held()))
 
-    steps = [seeded, parked, removed, split, merge, dock, restart, crash]
+    steps = [seeded, parked, removed, split, merge, dock, fast_dock, restart, crash]
     if os.environ.get("IMP_CLIENT", "1") != "0":
         steps.append(lambda r: client(r, stats_file))
     for step in steps:
