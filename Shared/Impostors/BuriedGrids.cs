@@ -54,11 +54,18 @@ public sealed class BuriedGrids
     private const double RecheckSeconds = 60;
     private const double MovedSeconds = 5;
 
+    // Against flicker at the limit (a ship hovering over a hole): a visible grid is hidden after
+    // it was buried in every check for this long, seconds, and a hidden one shows again when it
+    // is below this part of the limit
+    private const double HideSeconds = 30;
+    private const double ShowAgain = 0.8;
+
     // Most grids looked at in one second
     private const int Batch = 500;
 
     private readonly IPluginConfig config;
     private readonly IPluginLogger log;
+    private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly List<MyVoxelBase> maps = new();
     private Task running = Task.CompletedTask;
     private int limit = -1;
@@ -85,14 +92,16 @@ public sealed class BuriedGrids
         this.log = log;
     }
 
-    // Game thread, once a second
-    public void Update(IEnumerable<ImpostorEntry> entries, double now)
+    // Game thread, once a second. A cluster node without players ticks at a few Hz, so the times
+    // here are real ones: game time would stretch the 30 s to minutes.
+    public void Update(IEnumerable<ImpostorEntry> entries)
     {
+        var now = clock.Elapsed.TotalSeconds;
         if (!running.IsCompleted)
             return;
         var start = Stopwatch.GetTimestamp();
         foreach (var check in batch)
-            Decide(check.Entry, check.Share);
+            Decide(check.Entry, check.Share, now);
         batch = new List<Check>();
 
         // A new limit decides everything again
@@ -122,7 +131,7 @@ public sealed class BuriedGrids
             entry.NearVoxels = near.Length > 0;
             if (near.Length == 0)
             {
-                Decide(entry, 0);
+                Decide(entry, 0, now);
                 continue;
             }
             batch.Add(
@@ -162,6 +171,8 @@ public sealed class BuriedGrids
         var age = now - entry.CheckedAt;
         if (entry.Hidden == null || entry.CheckedVersion != entry.Version)
             return true;
+        if (entry.BuriedSince != null && age >= MovedSeconds)
+            return true;
         if (age >= RecheckSeconds)
             return entry.NearVoxels || age >= 10 * RecheckSeconds;
         var moved = Math.Max(10, entry.Radius / 4);
@@ -170,9 +181,20 @@ public sealed class BuriedGrids
                 > moved * moved;
     }
 
-    private void Decide(ImpostorEntry entry, double share)
+    private void Decide(ImpostorEntry entry, double share, double now)
     {
-        var hidden = share * 100 > limit;
+        var hidden = share * 100 > (entry.Hidden == true ? limit * ShowAgain : limit);
+        if (hidden && entry.Hidden == false)
+        {
+            entry.BuriedSince ??= now;
+            hidden = now - entry.BuriedSince >= HideSeconds;
+        }
+        else
+        {
+            entry.BuriedSince = null;
+        }
+        if (hidden)
+            entry.BuriedSince = null;
         if (hidden != (entry.Hidden ?? false))
             log.Info(
                 $"Impostor {(hidden ? "hidden" : "shown again")}: id={entry.Id}, {share * 100:0}% underground or inside an asteroid"

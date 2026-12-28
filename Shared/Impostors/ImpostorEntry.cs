@@ -53,6 +53,9 @@ public sealed class ImpostorEntry
     // A grid that is mostly buried, no player gets it; null until BuriedGrids looked at it
     public bool? Hidden;
 
+    // Shown, but buried in every check since then (BuriedGrids)
+    public double? BuriedSince;
+
     // For BuriedGrids: what its last check saw, and whether voxels were near
     public double CheckedAt = double.NegativeInfinity;
     public int CheckedVersion;

@@ -1055,7 +1055,18 @@ grids and unloaded ones are covered as well.
   any voxels cost only the pruning tree query. The rays run on a background thread.
 - A grid waits for its first check before any player gets it, so a hidden base doesn't flash up
   when the server starts. Its shapes are built all the same, the check needs them.
-- In a cluster every node leaves its hidden grids out of its report, so the index drops them.
+- Against flicker at the limit a visible grid is hidden only after it was buried in every check
+  for 30 s, and a hidden one shows again below 80% of the limit (40% by default).
+- In a cluster every node leaves its hidden grids out of its report, and tells the WA that one
+  that went underground is gone, not parked: the index would keep it where it was last visible.
+  It tells so once about every buried grid it has, as the WA may know it from the node it came
+  from or from an index saved by an older version. The nodes also don't count hidden grids in the
+  census, so the reconcile drops a record that is left.
+- The times above are real ones. A cluster node without players ticks at a few Hz, so there game
+  time would stretch the 30 s to minutes.
+- The shapes and their hashes didn't change, so the packs stay valid. The grid pack may have
+  shapes of hidden grids. That is harmless: a client draws a grid only after the server sent
+  its state.
 
 ## Asteroids (SE-383)
 

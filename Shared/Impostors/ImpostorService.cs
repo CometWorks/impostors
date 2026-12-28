@@ -445,7 +445,7 @@ public sealed class ImpostorService : IDisposable
             source.Scan(registry);
             registry.EndScan(source);
         }
-        buried.Update(registry.Entries, now);
+        buried.Update(registry.Entries);
 
         foreach (var entry in registry.Entries)
         {

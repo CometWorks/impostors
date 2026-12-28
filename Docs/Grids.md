@@ -38,7 +38,8 @@ so hidden bases don't show from far away. `HideBuriedPercent` sets the share, 10
   underground stays visible, a deep shaft with a small tower on top doesn't.
 - The server decides, and the clients never hear of a hidden grid.
 - A base that is dug out shows within about a minute. A grid that moves underground is hidden
-  within about 10 seconds.
+  after 30 seconds down there, and shows again a few seconds after it comes out. A ship hovering
+  at the limit doesn't switch back and forth.
 - The safe zone of a hidden base still shows.
 
 ## What it looks like
