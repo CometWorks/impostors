@@ -173,8 +173,8 @@ public sealed class BuriedGrids
             return true;
         if (entry.BuriedSince != null && age >= MovedSeconds)
             return true;
-        if (age >= RecheckSeconds)
-            return entry.NearVoxels || age >= 10 * RecheckSeconds;
+        if (age >= (entry.NearVoxels ? 1 : 10) * RecheckSeconds)
+            return true;
         var moved = Math.Max(10, entry.Radius / 4);
         return age >= MovedSeconds
             && Vector3D.DistanceSquared(entry.CheckedPosition, entry.WorldMatrix.Translation)

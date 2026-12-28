@@ -1059,9 +1059,12 @@ grids and unloaded ones are covered as well.
   for 30 s, and a hidden one shows again below 80% of the limit (40% by default).
 - In a cluster every node leaves its hidden grids out of its report, and tells the WA that one
   that went underground is gone, not parked: the index would keep it where it was last visible.
-  It tells so once about every buried grid it has, as the WA may know it from the node it came
-  from or from an index saved by an older version. The nodes also don't count hidden grids in the
-  census, so the reconcile drops a record that is left.
+  It tells so every 30 s about each buried grid it has, as the WA may know it from the node it
+  came from, whose last report can be late, or from an index saved by an older version. The
+  nodes also don't count hidden grids in the census, so the reconcile drops a record that is
+  left.
+- Only the node that simulates a grid reports it. After a node change the old node may keep a
+  ghost of it, whose place could be out of date.
 - The times above are real ones. A cluster node without players ticks at a few Hz, so there game
   time would stretch the 30 s to minutes.
 - The shapes and their hashes didn't change, so the packs stay valid. The grid pack may have

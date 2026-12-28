@@ -160,6 +160,12 @@ class Test:
     def check(self, name: str, ok, detail="") -> None:
         self.bench.check(name, bool(ok), str(detail))
 
+    def fresh(self) -> None:
+        self.bench.cluster.kill()
+        self.bench.cluster.prepare(wipe=True)
+        hostenv.repoint_cached_assets()
+        cs.stage(self.bench)
+
     def start(self) -> None:
         self.bench.cluster.start()
         self.bench.cluster.wait_ready(serving=True)
@@ -196,8 +202,13 @@ class Test:
 
     def shows(self, step: str, want: set[str], timeout: float = SHOWN) -> None:
         start = time.monotonic()
-        ok = cs.wait(lambda: self.client() == want, timeout, 0.5)
-        seconds = time.monotonic() - start
+        # For two seconds in a row: a node change can take an impostor away for a moment
+        ok, since = False, None
+        while not ok and time.monotonic() - start < timeout:
+            since = (since or time.monotonic()) if self.client() == want else None
+            ok = since is not None and time.monotonic() - since >= 2
+            time.sleep(0.2)
+        seconds = (since or time.monotonic()) - start
         self.check(
             f"{step}: the client has {', '.join(sorted(want))}",
             ok,
@@ -269,9 +280,7 @@ class Test:
         # The writer takes the grids of its first second, a node may get its units later: again
         # with a fresh world then
         for _ in range(5):
-            self.bench.cluster.prepare(wipe=True)
-            hostenv.repoint_cached_assets()
-            cs.stage(self.bench)
+            self.fresh()
             install(self.bench, OLD, write_pack=True)
             install_pack(self.bench, None)
             before = len(log_lines(self.bench, N1, "Grid pack written"))
@@ -282,7 +291,6 @@ class Test:
             if wrote and "3 shapes" in wrote[-1]:
                 break
             self.stop()
-            self.bench.cluster.kill()
         self.check(
             "pack: written with every grid",
             wrote and "3 shapes" in wrote[-1],
@@ -292,8 +300,11 @@ class Test:
         packs = data(self.bench, N1) / "Storage" / "Impostors" / "GridPack"
         source = next(packs.iterdir())
         shutil.copytree(source, self.bench.dir / "pack")
+
+        # The writer closed the grids that came after its first second: a fresh world again
+        self.fresh()
         install(self.bench, OLD)
-        install_pack(self.bench, source)
+        install_pack(self.bench, self.bench.dir / "pack")
 
         self.start()
         self.join()
@@ -360,8 +371,10 @@ class Test:
             pattern = rf"Impostor shown again: id={IDS['Ship']}"
             return log_lines(self.bench, node, pattern)
 
+        # Longer in the open than RecheckSeconds first: it was then not checked for 10 minutes
+        time.sleep(70)
         self.move(ROOM[2])
-        self.shows("hover, start hidden", {"Open"}, 75)
+        self.shows("ship after a long stay outside, in the room", {"Open"}, 75)
         z = ROOM[2]
         before = len(switches())
         while len(switches()) == before and z > -400:

@@ -115,8 +115,9 @@ public sealed class ClusterBridge : IShapeCache
     // Node: what the WA has of this node, the partition each entry was in, shapes pushed
     private readonly Dictionary<long, ClusterRecord> acked = new();
 
-    // Buried grids of this node the WA was told to have no record of
-    private readonly HashSet<long> buriedTold = new();
+    // Buried grids of this node, and when the WA was last told to have no record of them
+    private readonly Dictionary<long, DateTime> buriedTold = new();
+    private static readonly TimeSpan BuriedAgain = TimeSpan.FromSeconds(30);
     private readonly Dictionary<long, ulong> partitions = new();
     private readonly HashSet<(long, int)> pushed = new();
     private long knownWaInstance;
@@ -400,6 +401,13 @@ public sealed class ClusterBridge : IShapeCache
                 continue;
             if (located == 0)
                 continue;
+
+            // A ghost: the picture of a grid that another node simulates and reports. Two nodes
+            // reporting one grid would keep each other's deletion of a buried one from counting.
+            // A new grid without a unit is skipped too, until it has one.
+            var place = cluster.LocateEntity(located);
+            if (place is { Residence: PluginEntityResidence.Unowned })
+                continue;
             if (entry.Version == 0 || entry.Kind == ImpostorKind.Grid && entry.Hidden == null)
             {
                 unbuilt++;
@@ -415,7 +423,7 @@ public sealed class ClusterBridge : IShapeCache
 
             current[entry.Id] = entry;
             locatedBy[entry.Id] = located;
-            var partition = cluster.LocateEntity(located)?.Partition ?? 0;
+            var partition = place?.Partition ?? 0;
             if (partition != 0)
                 partitions[entry.Id] = partition;
         }
@@ -455,11 +463,17 @@ public sealed class ClusterBridge : IShapeCache
             .ToList();
 
         // One that was buried when it came to this node was never reported from here. The WA may
-        // have its record from another node, or from an index saved by 1.1.7.
-        buriedTold.IntersectWith(buried);
+        // have its record from another node, or from an index saved by 1.1.7. Told again and again:
+        // a node without players ticks at a few Hz, and its last report of the grid may come later
+        // than ours. The WA leaves a record alone that another node reports.
+        var told = DateTime.UtcNow - BuriedAgain;
+        foreach (var id in buriedTold.Keys.Where(id => !buried.Contains(id)).ToList())
+            buriedTold.Remove(id);
         gone.AddRange(
             buried
-                .Where(id => !acked.ContainsKey(id) && !buriedTold.Contains(id))
+                .Where(id =>
+                    !acked.ContainsKey(id) && !(buriedTold.TryGetValue(id, out var at) && at > told)
+                )
                 .Select(id => (id, false))
         );
 
@@ -594,7 +608,7 @@ public sealed class ClusterBridge : IShapeCache
                     partitions.Remove(id);
                     locatedBy.Remove(id);
                     if (buried.Contains(id))
-                        buriedTold.Add(id);
+                        buriedTold[id] = DateTime.UtcNow;
                 }
             });
         }
