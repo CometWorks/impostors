@@ -1036,6 +1036,42 @@ plugin leave the impostors in step 5, for comparison.
 Concealed grids (CometWorks Concealment) stay in the scene and replicated, so they get
 impostors like any other grid; they don't change while concealed.
 
+### Buried grids (SE-3298)
+
+`BuriedGrids` decides which grids are hidden because they are mostly underground or inside an
+asteroid. It works on the entries and their built shapes, not on the blocks, so other nodes'
+grids and unloaded ones are covered as well.
+
+- The mod alone doesn't hide them: it skips only impostors behind a planet's sea level sphere,
+  and from space the terrain is drawn too coarsely to cover what is under a hill.
+- 48 points, spread evenly over the faces of the shape at level 32. Blocks are never counted.
+- The voxels at a base are empty, since it stands in a cavity. So a point is buried when it
+  can't see out: rays in the 26 directions to a cube's neighbors, over a planet only the 17
+  that don't point down. Fewer than 3 free rays over a planet or 5 in an asteroid is buried.
+- A ray reads 13 voxels from 4 m to 519 m, each step 1.5 times the last, at a voxel level of
+  detail about as coarse as the step.
+- Checked when the shape changes, when the grid has moved by a quarter of its radius (every
+  5 s at most), and once a minute near voxels, as they may have been dug away, or every 10
+  minutes elsewhere. Grids away from any voxels cost only the pruning tree query. The rays run
+  on a background thread.
+- A grid waits for its first check before any player gets it, so a hidden base doesn't flash up
+  when the server starts. Its shapes are built all the same, the check needs them.
+- Against flicker at the limit a visible grid is hidden only after it was buried in every check
+  for 30 s, and a hidden one shows again below 80% of the limit (40% by default).
+- In a cluster every node leaves its hidden grids out of its report, and tells the WA that one
+  that went underground is gone, not parked: the index would keep it where it was last visible.
+  It tells so every 30 s about each buried grid it has, as the WA may know it from the node it
+  came from, whose last report can be late, or from an index saved by an older version. The
+  nodes also don't count hidden grids in the census, so the reconcile drops a record that is
+  left.
+- Only the node that simulates a grid reports it. After a node change the old node may keep a
+  ghost of it, whose place could be out of date.
+- The times above are real ones. A cluster node without players ticks at a few Hz, so there game
+  time would stretch the 30 s to minutes.
+- The shapes and their hashes didn't change, so the packs stay valid. The grid pack may have
+  shapes of hidden grids. That is harmless: a client draws a grid only after the server sent
+  its state.
+
 ## Asteroids (SE-383)
 
 `VoxelSource`: one impostor per asteroid (`MyVoxelMap`), never planets, which the game draws

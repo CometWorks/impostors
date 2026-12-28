@@ -65,6 +65,7 @@ public sealed class ImpostorService : IDisposable
     private readonly IPluginLogger log;
     private readonly ImpostorRegistry registry;
     private readonly List<ImpostorSource> sources = new();
+    private readonly BuriedGrids buried;
     private readonly Dictionary<ulong, Viewer> viewers = new();
     private readonly long instanceId = DateTime.UtcNow.Ticks ^ Environment.TickCount;
     private readonly ByteWriter writer = new(Protocol.MaxMessageSize + 1024);
@@ -239,6 +240,7 @@ public sealed class ImpostorService : IDisposable
         if (grids != null)
             cache = new GridPackCache(grids, cache);
         registry = new ImpostorRegistry(log, cache);
+        buried = new BuriedGrids(config, log);
         if (config.WriteAsteroidPack)
         {
             registry.MaxBuilds = Math.Max(2, Environment.ProcessorCount / 2);
@@ -443,6 +445,7 @@ public sealed class ImpostorService : IDisposable
             source.Scan(registry);
             registry.EndScan(source);
         }
+        buried.Update(registry.Entries);
 
         foreach (var entry in registry.Entries)
         {
@@ -499,6 +502,10 @@ public sealed class ImpostorService : IDisposable
                 );
             buildTicks = 0;
             maxBuildTicks = 0;
+
+            var checks = buried.TakeStats();
+            if (checks != null)
+                log.Info(checks);
 
             var stats = procedural?.TakeStats();
             if (stats != null)
@@ -1134,7 +1141,8 @@ public sealed class ImpostorService : IDisposable
             )
             {
                 if (
-                    !viewer.Sent.TryGetValue(entry.Id, out var kept)
+                    entry.Withheld
+                    || !viewer.Sent.TryGetValue(entry.Id, out var kept)
                     || viewer.Ready.Contains(entry.Id)
                     || kept.Held && now - kept.HeldSince > HoldSeconds
                 )
@@ -1161,6 +1169,15 @@ public sealed class ImpostorService : IDisposable
                     : 1;
             if (2 * pixels * zoom < config.MinPixels)
                 continue;
+
+            // Buried, or not known yet: that takes its shapes, so they are built all the same
+            if (entry.Withheld)
+            {
+                entry.Wanted = true;
+                entry.Viewed = true;
+                entry.Pixels = Math.Max(entry.Pixels, 2 * pixels * zoom);
+                continue;
+            }
 
             candidates.Add((entry, pixels, zoom, distance));
         }

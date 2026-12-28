@@ -57,6 +57,10 @@ class Grid:
     static: bool
     hue: float
     grid_size: str = "Large"
+    forward: tuple[float, float, float] = (0, 0, -1)
+    up: tuple[float, float, float] = (0, 1, 0)
+    # A wider box around the lowest blocks, like the base of a space elevator
+    foot: tuple[int, int, int] | None = None
 
 
 # Near replicates normally, the others are beyond the sync distance
@@ -143,12 +147,19 @@ def _grid_xml(g: Grid) -> str:
     """A hollow box of armor blocks, two tones so the shape reads at a distance"""
     armor = "LargeBlockArmorBlock" if g.grid_size == "Large" else "SmallBlockArmorBlock"
     sx, sy, sz = g.size
+    fx, fy, fz = g.foot or (0, 0, 0)
     blocks = []
-    for x in range(sx):
+    for x in range(min(0, (sx - fx) // 2), max(sx, (sx + fx) // 2)):
         for y in range(sy):
-            for z in range(sz):
-                if 0 < x < sx - 1 and 0 < y < sy - 1 and 0 < z < sz - 1:
+            for z in range(min(0, (sz - fz) // 2), max(sz, (sz + fz) // 2)):
+                # From the middle of the box this height belongs to
+                wx, wz = (fx, fz) if y < fy else (sx, sz)
+                x0, z0 = x - (sx - wx) // 2, z - (sz - wz) // 2
+                if not (0 <= x0 < wx and 0 <= z0 < wz):
                     continue
+                if 0 < x0 < wx - 1 and 0 < y < sy - 1 and 0 < z0 < wz - 1:
+                    if y != fy - 1:
+                        continue
                 # A darker band across the middle
                 value = 0.15 if abs(z - sz // 2) <= 1 else 0.45
                 blocks.append(
@@ -163,8 +174,8 @@ def _grid_xml(g: Grid) -> str:
         "<PersistentFlags>CastShadows InScene</PersistentFlags>"
         "<PositionAndOrientation>"
         + _vec("Position", g.position)
-        + _vec("Forward", (0, 0, -1))
-        + _vec("Up", (0, 1, 0))
+        + _vec("Forward", g.forward)
+        + _vec("Up", g.up)
         + "</PositionAndOrientation>"
         f"<GridSizeEnum>{g.grid_size}</GridSizeEnum>"
         f"<CubeBlocks>{''.join(blocks)}</CubeBlocks>"

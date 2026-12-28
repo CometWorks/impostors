@@ -114,6 +114,10 @@ public sealed class ClusterBridge : IShapeCache
 
     // Node: what the WA has of this node, the partition each entry was in, shapes pushed
     private readonly Dictionary<long, ClusterRecord> acked = new();
+
+    // Buried grids of this node, and when the WA was last told to have no record of them
+    private readonly Dictionary<long, DateTime> buriedTold = new();
+    private static readonly TimeSpan BuriedAgain = TimeSpan.FromSeconds(30);
     private readonly Dictionary<long, ulong> partitions = new();
     private readonly HashSet<(long, int)> pushed = new();
     private long knownWaInstance;
@@ -346,21 +350,24 @@ public sealed class ClusterBridge : IShapeCache
         return (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), active.GetMethod);
     }
 
-    // Game thread: which of the WA's suspect grids this node holds, without the docked ones, whose
-    // record is a leftover
+    // Game thread: which of the WA's suspect grids this node holds, without the docked and the
+    // buried ones, whose record is a leftover
     private Task<byte[]> OnCensus(PluginMessage message)
     {
         var r = new ByteReader(message.Payload);
         var count = r.Int();
         var held = new List<long>();
-        var docked = DockedGrids();
+        var leftover = DockedGrids();
+        foreach (var entry in ImpostorService.Instance?.Entries ?? [])
+            if (entry.Hidden == true && !entry.Source.Remote)
+                leftover.Add(entry.Id);
         for (var i = 0; i < count; i++)
         {
             var id = r.Long();
             if (
                 MyEntities.TryGetEntityById(id, out var entity)
                 && !entity.MarkedForClose
-                && !docked.Contains(id)
+                && !leftover.Contains(id)
             )
                 held.Add(id);
         }
@@ -378,6 +385,7 @@ public sealed class ClusterBridge : IShapeCache
             return;
 
         var current = new Dictionary<long, ImpostorEntry>();
+        var buried = new HashSet<long>();
         var unbuilt = 0;
         foreach (var entry in service.Entries)
         {
@@ -393,15 +401,29 @@ public sealed class ClusterBridge : IShapeCache
                 continue;
             if (located == 0)
                 continue;
-            if (entry.Version == 0)
+
+            // A ghost: the picture of a grid that another node simulates and reports. Two nodes
+            // reporting one grid would keep each other's deletion of a buried one from counting.
+            // A new grid without a unit is skipped too, until it has one.
+            var place = cluster.LocateEntity(located);
+            if (place is { Residence: PluginEntityResidence.Unowned })
+                continue;
+            if (entry.Version == 0 || entry.Kind == ImpostorKind.Grid && entry.Hidden == null)
             {
                 unbuilt++;
                 continue;
             }
 
+            // Buried: no node shows it, so the index doesn't get it, or loses it
+            if (entry.Withheld)
+            {
+                buried.Add(entry.Id);
+                continue;
+            }
+
             current[entry.Id] = entry;
             locatedBy[entry.Id] = located;
-            var partition = cluster.LocateEntity(located)?.Partition ?? 0;
+            var partition = place?.Partition ?? 0;
             if (partition != 0)
                 partitions[entry.Id] = partition;
         }
@@ -430,12 +452,30 @@ public sealed class ClusterBridge : IShapeCache
         // Gone from this node: released when the cluster closed it or its partition left the node
         // (handover or offline), so the WA keeps the record, deleted otherwise. A ship that docked
         // is deleted: its unit ended by joining the station's, which looks like one that left
-        // (SE-3162).
+        // (SE-3162). So is one that went underground: other nodes would keep showing it where it
+        // was last seen (SE-3298).
         var docked = DockedGrids();
         var gone = acked
             .Keys.Where(id => !current.ContainsKey(id))
-            .Select(id => (id, released: !docked.Contains(id) && Released(id, owned)))
+            .Select(id =>
+                (id, released: !docked.Contains(id) && !buried.Contains(id) && Released(id, owned))
+            )
             .ToList();
+
+        // One that was buried when it came to this node was never reported from here. The WA may
+        // have its record from another node, or from an index saved by 1.1.7. Told again and again:
+        // a node without players ticks at a few Hz, and its last report of the grid may come later
+        // than ours. The WA leaves a record alone that another node reports.
+        var told = DateTime.UtcNow - BuriedAgain;
+        foreach (var id in buriedTold.Keys.Where(id => !buried.Contains(id)).ToList())
+            buriedTold.Remove(id);
+        gone.AddRange(
+            buried
+                .Where(id =>
+                    !acked.ContainsKey(id) && !(buriedTold.TryGetValue(id, out var at) && at > told)
+                )
+                .Select(id => (id, false))
+        );
 
         var newShapes = current
             .Values.Where(e => !pushed.Contains((e.Id, e.Version)))
@@ -455,7 +495,7 @@ public sealed class ClusterBridge : IShapeCache
         var upsertPartitions = upserts
             .Select(r => partitions.TryGetValue(r.Id, out var p) ? p : 0)
             .ToList();
-        busy = SendReport(upserts, upsertPartitions, gone, complete, newShapes);
+        busy = SendReport(upserts, upsertPartitions, gone, buried, complete, newShapes);
     }
 
     // The grids on this node that show as part of another grid's impostor. A record of their own
@@ -488,6 +528,7 @@ public sealed class ClusterBridge : IShapeCache
         List<ClusterRecord> upserts,
         List<ulong> located,
         List<(long id, bool released)> gone,
+        HashSet<long> buried,
         List<ulong> complete,
         List<(long id, int version, long input, byte[][] shapes)> newShapes
     )
@@ -554,6 +595,7 @@ public sealed class ClusterBridge : IShapeCache
                     // A new WA: it has nothing of ours, the next report sends everything
                     knownWaInstance = waInstance;
                     acked.Clear();
+                    buriedTold.Clear();
                     pushed.Clear();
                     return;
                 }
@@ -565,6 +607,8 @@ public sealed class ClusterBridge : IShapeCache
                     acked.Remove(id);
                     partitions.Remove(id);
                     locatedBy.Remove(id);
+                    if (buried.Contains(id))
+                        buriedTold[id] = DateTime.UtcNow;
                 }
             });
         }

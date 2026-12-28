@@ -24,6 +24,23 @@ default `MinPixels` drops the impostor. Rendered at 2560x1440 with `tests/compar
 - The impostor arrives `ReplicationMargin` (500 m) inside the sync distance, so there is no
   gap when the real grid leaves. While the real grid is on the client, the mod doesn't draw
   the impostor.
+- Not the grids that are mostly buried, see below.
+
+## Buried grids
+
+A grid with more than half of its surface underground or inside an asteroid gets no impostor,
+so hidden bases don't show from far away. `HideBuriedPercent` sets the share, 100 turns it off.
+
+- The dug out room around a base makes no difference: what counts is whether the grid can be
+  seen from outside. A shaft that is only open at the top counts as buried, an open crater or
+  the mouth of a hangar doesn't.
+- Every part counts by its size, not by its blocks. A space elevator with a large base
+  underground stays visible, a deep shaft with a small tower on top doesn't.
+- The server decides, and the clients never hear of a hidden grid.
+- A base that is dug out shows within about a minute. A grid that moves underground is hidden
+  after 30 seconds down there, and shows again a few seconds after it comes out. A ship hovering
+  at the limit doesn't switch back and forth.
+- The safe zone of a hidden base still shows.
 
 ## What it looks like
 
