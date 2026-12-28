@@ -32,6 +32,7 @@ public class PluginConfig : IPluginConfig
     private bool safeZones = true;
     private bool safeZoneLowerLevel;
     private int minBlocks = 8;
+    private int hideBuriedPercent = 50;
     private float maxDistance = 400_000f;
     private float minPixels = 3f;
     private int maxImpostorsPerPlayer = 4000;
@@ -101,6 +102,12 @@ public class PluginConfig : IPluginConfig
     {
         get => safeZoneLowerLevel;
         set => SetValue(ref safeZoneLowerLevel, value);
+    }
+
+    public int HideBuriedPercent
+    {
+        get => hideBuriedPercent;
+        set => SetValue(ref hideBuriedPercent, value);
     }
 
     public int MinBlocks

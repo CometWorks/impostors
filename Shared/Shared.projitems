@@ -13,6 +13,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Config\PersistentConfig.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Config\PluginConfig.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\AsteroidPackCache.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Impostors\BuriedGrids.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\GridPackCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\GridPackWriter.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\BuildTiming.cs" />

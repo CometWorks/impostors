@@ -393,11 +393,15 @@ public sealed class ClusterBridge : IShapeCache
                 continue;
             if (located == 0)
                 continue;
-            if (entry.Version == 0)
+            if (entry.Version == 0 || entry.Kind == ImpostorKind.Grid && entry.Hidden == null)
             {
                 unbuilt++;
                 continue;
             }
+
+            // Buried: no node shows it, so the index doesn't get it, or loses it
+            if (entry.Withheld)
+                continue;
 
             current[entry.Id] = entry;
             locatedBy[entry.Id] = located;

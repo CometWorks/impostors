@@ -35,6 +35,10 @@ public interface IPluginConfig : INotifyPropertyChanged
     // Grid groups with fewer blocks are not shown
     int MinBlocks { get; set; }
 
+    // Grids with more than this share of their surface underground or inside an asteroid,
+    // percent, are not shown; 100 shows them all
+    int HideBuriedPercent { get; set; }
+
     // Impostors farther than this are not shown, meters (400 km); 0 means the world's view
     // distance
     float MaxDistance { get; set; }

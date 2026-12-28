@@ -9,6 +9,7 @@ using HarmonyLib;
 using PluginSdk.Commands;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Engine.Networking;
+using Sandbox.Engine.Voxels;
 using Sandbox.Game.Entities;
 using Sandbox.ModAPI;
 using VRage.FileSystem;
@@ -285,6 +286,114 @@ public sealed class ProbeCommands : CommandModule
             callbacks: new Stack<Action>()
         );
         return "Probe prefab: " + prefab.Id.SubtypeName;
+    }
+
+    [Command(
+        "bury",
+        "Puts a grid's center this deep under the voxel surface, seen from the planet's or asteroid's center in a direction, and digs: none, room (around the grid), shaft (up to the surface), pit (an open crater), mouth (the ship half out of a hangar in the side of a pit)."
+    )]
+    [Permission(MyPromoteLevel.Admin)]
+    public string Bury(
+        long gridId,
+        long mapId,
+        double x,
+        double y,
+        double z,
+        double depth,
+        string dig
+    )
+    {
+        if (
+            !(MyEntities.GetEntityById(gridId) is MyCubeGrid grid)
+            || !(MyEntities.GetEntityById(mapId) is MyVoxelBase map)
+        )
+            return "Probe bury: none";
+
+        var up = Vector3D.Normalize(new Vector3D(x, y, z));
+        var center = map.PositionComp.WorldAABB.Center;
+        var surface = center + up * Surface(map, center, up);
+        var at = surface - up * depth;
+        // A static grid can't be turned: the world has it standing upright for its direction
+        var frame = grid.WorldMatrix;
+        frame.Translation = at;
+        var half = (Vector3D)grid.PositionComp.LocalAABB.HalfExtents;
+        var world = frame;
+        world.Translation =
+            at - Vector3D.TransformNormal((Vector3D)grid.PositionComp.LocalAABB.Center, frame);
+        grid.Teleport(world);
+
+        var room = new BoundingBoxD(-half - 6, half + 6);
+        switch (dig)
+        {
+            case "room":
+                Cut(map, frame, room);
+                break;
+            case "shaft":
+                Cut(
+                    map,
+                    frame,
+                    new BoundingBoxD(room.Min, new Vector3D(room.Max.X, depth + 30, room.Max.Z))
+                );
+                break;
+            case "pit":
+                var ball = MyAPIGateway.Session.VoxelMaps.GetSphereVoxelHand();
+                ball.Radius = (float)(2.5 * (depth + half.Y + 6));
+                ball.Center = at - up * (half.Y + 6) + up * ball.Radius;
+                MyVoxelGenerator.CutOutShape(map, (MyShape)ball);
+                break;
+            case "mouth":
+                Cut(map, frame, room);
+                var side = new BoundingBoxD(
+                    new Vector3D(-150, -half.Y - 6, -half.Z - 306),
+                    new Vector3D(150, depth + 60, 0)
+                );
+                Cut(map, frame, side);
+                break;
+        }
+        return $"Probe bury: {F(at.X)} {F(at.Y)} {F(at.Z)}";
+    }
+
+    // Distance of the outermost solid voxel along a direction from the center
+    private static double Surface(MyVoxelBase map, Vector3D center, Vector3D up)
+    {
+        if (map is MyPlanet planet)
+            return Vector3D.Distance(
+                planet.GetClosestSurfacePointGlobal(center + up * planet.AverageRadius),
+                center
+            );
+        var data = new MyStorageData(MyStorageDataTypeFlags.Content);
+        data.Resize(Vector3I.One);
+        for (var r = map.Storage.Size.X / 2.0 - 2; r > 0; r--)
+        {
+            var v = Vector3I.Floor((Vector3)(up * r) + map.SizeInMetresHalf);
+            map.Storage.ReadRange(data, MyStorageDataTypeFlags.Content, 0, v, v);
+            if (data.Content(0) > 127)
+                return r;
+        }
+        return 0;
+    }
+
+    private static void Cut(MyVoxelBase map, MatrixD frame, BoundingBoxD box)
+    {
+        var hand = MyAPIGateway.Session.VoxelMaps.GetBoxVoxelHand();
+        hand.Boundaries = box;
+        hand.Transform = frame;
+        MyVoxelGenerator.CutOutShape(map, (MyShape)hand);
+    }
+
+    [Command("hidden", "The grids whose impostors are kept from the players, or not decided yet.")]
+    [Permission(MyPromoteLevel.Admin)]
+    public string Hidden()
+    {
+        var grids = ((IEnumerable)Get(Service, "Entries"))
+            .Cast<object>()
+            .Where(e => Get(e, "Kind").ToString() == "Grid")
+            .ToList();
+        var hidden = grids
+            .Where(e => (bool?)Get(e, "Hidden") == true)
+            .Select(e => (long)Get(e, "Id"));
+        var open = grids.Count(e => Get(e, "Hidden") == null);
+        return $"Probe hidden: grids={grids.Count} undecided={open} count={hidden.Count()} ids={string.Join(",", hidden.Where(i => i < 120000000000000300).OrderBy(i => i))}";
     }
 
     [Command("place", "Puts a grid at a position, at rest.")]

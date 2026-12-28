@@ -50,6 +50,18 @@ public sealed class ImpostorEntry
     // The registry's scan that found it first
     public int Born;
 
+    // A grid that is mostly buried, no player gets it; null until BuriedGrids looked at it
+    public bool? Hidden;
+
+    // For BuriedGrids: what its last check saw, and whether voxels were near
+    public double CheckedAt = double.NegativeInfinity;
+    public int CheckedVersion;
+    public Vector3D CheckedPosition;
+    public bool NearVoxels;
+
+    // Hidden, or not looked at yet
+    public bool Withheld => Kind == ImpostorKind.Grid && Hidden != false;
+
     // Source specific data, for example the grids of a group
     public object Tag;
 

@@ -204,6 +204,11 @@ the whitelist, loading the mod in the game does.
   checks every impostor's sunlight against its own ray test and that the impostors in the
   shadow lose their sunlit part, and prints how bright the real grids are next to them and
   what the shade costs per impostor. See its docstring.
+- `tests/buried.py` checks that buried grids get no impostor (SE-3298): bases in dug out rooms,
+  in solid ground, in a deep shaft and inside an asteroid are hidden; grids on the surface,
+  half sunk, in an open pit, half out of a hangar and a space elevator with a base
+  underground are shown. Also that digging a base out shows it and moving a grid underground hides it.
+  `IMP_LIMIT=100` runs it with the option off, `IMP_MANY=2000` measures the cost.
 - `tests/asteroid_lighting.py` checks the ambient light of asteroid impostors (SE-745): a
   512 m asteroid around the EarthLike planet, in sunlight, in the shadow's band and in the
   shadow, from its sunlit and its dark side at 3 and 8 km, real and as its impostor beside
