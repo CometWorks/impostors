@@ -207,7 +207,8 @@ the whitelist, loading the mod in the game does.
 - `tests/buried.py` checks that buried grids get no impostor (SE-3298): bases in dug out rooms,
   in solid ground, in a deep shaft and inside an asteroid are hidden; grids on the surface,
   half sunk, in an open pit, half out of a hangar and a space elevator with a base
-  underground are shown. Also that digging a base out shows it and moving a grid underground hides it.
+  underground are shown. Also that digging a base out shows it and moving a grid underground
+  hides it.
   `IMP_LIMIT=100` runs it with the option off, `IMP_MANY=2000` measures the cost.
 - `tests/cluster_buried.py` checks the same across a cluster: a buried grid and the player on
   different nodes, node changes, a ship going in and out of a cavity and hovering at its limit,

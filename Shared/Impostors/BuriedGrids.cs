@@ -50,7 +50,8 @@ public sealed class BuriedGrids
         select Vector3.Normalize(new Vector3(x, y, z))
     ).ToArray();
 
-    // Near voxels a grid is checked again this often, seconds: someone may have dug it out
+    // Near voxels a grid is checked again this often, seconds: someone may have dug it out.
+    // Elsewhere ten times as rarely.
     private const double RecheckSeconds = 60;
     private const double MovedSeconds = 5;
 

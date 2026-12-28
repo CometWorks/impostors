@@ -1051,8 +1051,9 @@ grids and unloaded ones are covered as well.
 - A ray reads 13 voxels from 4 m to 519 m, each step 1.5 times the last, at a voxel level of
   detail about as coarse as the step.
 - Checked when the shape changes, when the grid has moved by a quarter of its radius (every
-  5 s at most), and once a minute near voxels, as they may have been dug away. Grids away from
-  any voxels cost only the pruning tree query. The rays run on a background thread.
+  5 s at most), and once a minute near voxels, as they may have been dug away, or every 10
+  minutes elsewhere. Grids away from any voxels cost only the pruning tree query. The rays run
+  on a background thread.
 - A grid waits for its first check before any player gets it, so a hidden base doesn't flash up
   when the server starts. Its shapes are built all the same, the check needs them.
 - Against flicker at the limit a visible grid is hidden only after it was buried in every check

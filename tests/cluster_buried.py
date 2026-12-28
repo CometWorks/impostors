@@ -13,9 +13,10 @@ Ship moves between them without touching the rock.
             client's caches and the pack notwithstanding; Open and Ship are there
 4. nodes    Buried and the player on different nodes, on the same one after a node change of
             Buried, and apart again
-5. ship     Ship, not on the player's node, goes into the room (hidden, and off the WA's index),
-            comes out (shown), changes nodes in there (stays hidden) and comes out again
-6. hover    Ship goes up and down across the limit every few seconds: no switching
+5. ship     Ship, on the player's node and then on the other one, goes into the room (hidden, and
+            off the WA's index), changes nodes in there (stays hidden) and comes out (shown)
+6. hover    after a minute in the open Ship goes into the room again (hidden), then up and down
+            across the limit every few seconds: no switching
 
     cd <cluster>/Test && IMP_OLD=<folder with 1.1.7> IMP_NEW=<folder with this version> \\
         uv run python <impostors>/tests/cluster_buried.py
@@ -46,6 +47,8 @@ OLD, NEW = Path(os.environ["IMP_OLD"]), Path(os.environ["IMP_NEW"])
 PLUGIN = Path(os.environ["CLUSTER_EXTRA_PLUGINS"])
 PACK_ID = 900000203
 ROCK_SHIP = (130000000000000202, (-256.0, 11744.0, -256.0), "RockShip")
+PROTOCOL = NEW / "Mod/Data/Scripts/Impostors/Common/Protocol.cs"
+RELEASE = re.search(r'string Release = "([^"]+)"', PROTOCOL.read_text())[1]
 ROOM = (0.0, 12000.0, 0.0)  # the center of RockShip
 OUT = (0.0, 12000.0, -600.0)
 IDS = {
@@ -323,7 +326,7 @@ class Test:
             ids = re.search(r"grid pack (\w+)", pin[-1]) if pin else None
             self.check(
                 f"update: {process} runs the new version with the pack",
-                ids and "release 1.1.8" in pin[-1] and int(ids.group(1), 16),
+                ids and f"release {RELEASE}," in pin[-1] and int(ids.group(1), 16),
                 pin and pin[-1][-120:],
             )
         want = {"Open", "Ship"}
