@@ -319,9 +319,9 @@ Each successful build then copies itself into its loader's `Local` plugin folder
 | `ServerPlugin` | `net10.0` | `<MagnetarData>/Local/`                           |
 
 Pulsar identifies a plugin by its folder, so the client DLL is copied as `plugin.dll`, its
-symbols as `plugin.pdb` and the PluginHub registration XML from the repository root as
+symbols as `plugin.pdb` and the Pulsar Hub registration XML from the repository root as
 `plugin.xml`. Magnetar identifies a plugin by its DLL file name, so the server plugin is
-copied flat as `<PluginName>.dll`, with the MagnetarHub registration XML next to it as
+copied flat as `<PluginName>.dll`, with the Magnetar Hub registration XML next to it as
 `<PluginName>.dll.xml`. Either way the loader shows the plugin under its friendly name and
 honours the runtime and platform restrictions declared in the XML.
 
