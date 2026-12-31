@@ -830,7 +830,7 @@ namespace Impostors
             var camera = MyAPIGateway.Session.Camera;
             if (camera == null)
                 return;
-            var limit = QuadLimit();
+            var limit = PickLimit();
             var used = tick % 10 == 0 ? ServerQuads(camera) : 0;
             early.Update(
                 camera,
@@ -853,6 +853,14 @@ namespace Impostors
             return tick - frameBudgetTick <= BudgetTicks
                 ? MathHelper.Clamp(frameBudget, 0, maxQuads + maxQuads / 2)
                 : maxQuads;
+        }
+
+        // The same for picking the levels, but never below the server's limit: a still view
+        // keeps the lowest budget of the last minute, so one burst of effects would leave the
+        // asteroids coarse for that long. The draw makes room for the burst.
+        private int PickLimit()
+        {
+            return Math.Max(maxQuads, QuadLimit());
         }
 
         // Quads the server's impostors in view draw, by the same rules as Draw: none for one

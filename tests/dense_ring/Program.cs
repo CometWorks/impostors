@@ -212,6 +212,7 @@ foreach (var view in views)
     Check(limit == 24576, $"{view.name}: with the client plugin the frame may take {limit}");
     Set("frameBudget", 9000);
     Check((int)Call("QuadLimit") == 9000, $"{view.name}: less when other billboards need it");
+    Check((int)Call("PickLimit") == 16384, $"{view.name}: which doesn't coarsen the levels");
     Set("frameBudgetTick", -100);
     Check((int)Call("QuadLimit") == 16384, $"{view.name}: without the plugin the server's limit");
 

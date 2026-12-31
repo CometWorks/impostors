@@ -3,7 +3,8 @@ came out as boxes: the Octahedron world offline with the client plugin and the a
 pack, the spectator camera at the reported spot. The world gets IMP_ZONES (40) safe zones on
 the far side of the planet, stand-ins for the impostors a cluster node sends which the
 client doesn't draw but charged to the frame. Per view, once the levels stopped changing: a
-screenshot, the stats, and the update and render frame times with the GPU's load.
+screenshot, the stats, the update and render frame times, the GPU's load and the CPU time of
+the busiest threads.
 
     IMP_TASK=se3381 IMP_RESOLUTION=3840x2032 IMP_SAVE=<Octahedron save> \\
         IMP_WORKSHOP=<folder with the world's mods> \\
@@ -104,19 +105,44 @@ def gpu_load() -> list[float]:
     ]
 
 
+def thread_cpu(client) -> dict[str, float]:
+    """CPU seconds so far of each thread of the client's game process"""
+    found = {}
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if not cmdline.read_bytes().startswith(str(client.launcher).encode()):
+                continue
+            for task in (cmdline.parent / "task").iterdir():
+                name, stat = (task / "stat").read_text().rsplit(")", 1)
+                user, system = stat.split()[11:13]
+                kind = "game" if task.name == cmdline.parent.name else name[-15:]
+                found[f"{kind} {task.name}"] = (int(user) + int(system)) / 100
+        except OSError:
+            continue
+    return found
+
+
 def frame_times(client, label: str) -> dict:
     """The update and render frame times over SAMPLE seconds, with the GPU's load"""
     file = client.appdata / "frames.txt"
     file.write_text(label)
     time.sleep(3)
     loads = []
+    cpu, start = thread_cpu(client), time.monotonic()
     end = time.monotonic() + SAMPLE
     while time.monotonic() < end:
         loads += gpu_load()[:1]
         time.sleep(0.2)
+    seconds = time.monotonic() - start
+    busy = {k: (v - cpu.get(k, v)) / seconds for k, v in thread_cpu(client).items()}
     text = (client.appdata / f"frames-{label}.txt").read_text()
     file.unlink()
     return {
+        # CPU milliseconds per second, the busiest threads
+        "cpu": {
+            k: round(1000 * busy[k])
+            for k in sorted(busy, key=busy.get, reverse=True)[:5]
+        },
         "gpu": statistics.mean(loads) if loads else None,
         **{
             line.split()[0]: dict(kv.split("=") for kv in line.split()[1:])

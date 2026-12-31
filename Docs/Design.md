@@ -711,7 +711,9 @@ to spend. The budget was there, but the pick believed the server's impostors use
 The pick now charges what `Draw` would draw: nothing for the impostors `Draw` skips, and the
 camera-facing quads or the zone's actual mesh for the others. An asteroid behind a planet gets
 its coarsest level and takes nothing from the budget. The budget itself is the room that the
-client plugin measured, see [Billboard limit](#billboard-limit-se-664).
+client plugin measured (see [Billboard limit](#billboard-limit-se-664)), but at least
+`MaxQuadsPerFrame`: a still view holds the lowest budget of the last minute, so a burst of
+effects would leave the asteroids coarse long after it. The draw makes room for the burst.
 
 `tests/dense_ring` replays both views from Gamma Station with stand-in safe zones and a near
 grid. It checks that no asteroid of 40 pixels or more is a box and that those of 80 or more
