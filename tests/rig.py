@@ -694,8 +694,13 @@ class Client:
         api = self.api()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            # As in Server.start: a single miss isn't an exit
             if not self.pid():
-                raise RuntimeError(f"Client {self.index} exited, see {self.launch_log}")
+                time.sleep(2)
+                if not self.pid():
+                    raise RuntimeError(
+                        f"Client {self.index} exited, see {self.launch_log}"
+                    )
             try:
                 api.ping()
                 return api

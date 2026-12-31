@@ -36,7 +36,7 @@ Billboard facts this design depends on (decompiled game 1.210):
 - 32768 billboards per frame for everything, vanilla effects included. The overflow is
   dropped silently, the last blend types first (see [Billboard limit](#billboard-limit-se-664)).
   The renderer caps itself at `MaxQuadsPerFrame` quads (16384 by default), which the server
-  sends with its Welcome. It counts only the impostors in the camera's frustum, the largest
+  sends with its Welcome, or at the room the client plugin measured. It counts only the impostors in the camera's frustum, the largest
   on screen first (towards the screen's edge they count less), and skips one that doesn't
   fit while smaller ones still may.
 - Billboards are depth tested against the scene but never write depth. The `Standard` blend
@@ -585,8 +585,8 @@ server's Welcome. Its Hello says so (a fifth byte).
   Neither side picks the asteroids within the camera's far plane, where the game draws the
   real ones. Before, the local service picked their levels once a second, so the right level
   came up to a second after a move.
-- The quad budget: the client fits its asteroids into `MaxQuadsPerFrame` less half the quads
-  of the server's impostors in view, as for the early ones; the server's own fit no longer
+- The quad budget: the client fits its asteroids into the frame's budget less the quads the
+  server's impostors in view draw, as for the early ones; the server's own fit no longer
   counts them. See "Client-picked levels" below.
 - `stats.txt` adds `picks`, `notices` and `noticelevels`. The server's per-player minute line
   counts the asteroids the client picks, how many of them lack levels it may show, and how
@@ -633,7 +633,7 @@ Now, each time the client looks its asteroids up:
 
 - Only those in the view, widened by the eighth of the field of view that makes it look them
   up again, take from the budget, and so do only the server's impostors in it. The others
-  get their coarsest level.
+  get their coarsest level, and so do those behind a planet.
 - Those in view are sized for the zoomed view: the camera's `FovWithZoom` and screen height
   against the server's 1080p, 70° estimate, 32 times at most. That covers the rifle's sight,
   camera blocks and turrets. A change of the field of view by 5% looks them up again.
@@ -695,6 +695,28 @@ dotnet build ImpostorsMod -p:RunPostBuildEvent=Never
 dotnet run --project tests/dense_ring -- \
     ~/.steam/steam/steamapps/workshop/content/244850/3828049259/ImpostorsAsteroidPack.dat
 ```
+
+### Quads charged for hidden impostors (SE-3381)
+
+From Gamma Station of the live Octahedron world most of the ring still came out as boxes, some
+of them over 40 pixels wide. The levels matched a pick that had nothing but that last eighth
+to spend. The budget was there, but the pick believed the server's impostors used it up:
+
+- A spherical safe zone cost 256 quads at any distance. A far one draws 32.
+- An impostor whose real entity the client draws was charged too. On a cluster the grids of
+  another node keep their impostors on the client, so near a station that is a standing cost.
+- An impostor behind a planet was charged, and the 300 ring asteroids behind the planet got
+  about 2000 quads.
+
+The pick now charges what `Draw` would draw: nothing for the impostors `Draw` skips, and the
+camera-facing quads or the zone's actual mesh for the others. An asteroid behind a planet gets
+its coarsest level and takes nothing from the budget. The budget itself is the room that the
+client plugin measured, see [Billboard limit](#billboard-limit-se-664).
+
+`tests/dense_ring` replays both views from Gamma Station with stand-in safe zones and a near
+grid. It checks that no asteroid of 40 pixels or more is a box and that those of 80 or more
+have at least level 8. `tests/gamma_view.py` takes both views in the game with safe zones
+hidden behind the planet, and saves screenshots, levels and frame times.
 
 ### Still views keep their levels (SE-1097)
 
@@ -923,7 +945,7 @@ components were registered, not by their `Priority`.
 
 What each client gets:
 
-- The mod and the client plugin draw at most the budget, `MaxQuadsPerFrame` from the server.
+- The mod alone draws at most `MaxQuadsPerFrame` quads, sent by the server.
   They count the quads that really face the camera and keep the largest impostors on screen
   that fit, while still drawing far to near. A vanilla client with the mod only relies on
   this: other billboards are safe up to `32768 - MaxQuadsPerFrame` of them. The mod can't
@@ -934,10 +956,11 @@ What each client gets:
   knows impostor quads by their material, `ImpostorSquare`: a copy of the game's `Square`
   that the mod defines in `Data/TransparentMaterials.sbc` and the plugin adds itself when the
   world has no mod.
-- The client plugin also lowers the budget to the room the last frame left:
-  `32768 - other billboards - 2048`, never above `MaxQuadsPerFrame`. It sends that to the
-  renderer as a mod message every tick, which reaches the mod's copy too. In a steady frame
-  the impostors then fit, and the patch only has to step in when effects come in a burst.
+- The client plugin also measures the room the last frame left:
+  `32768 - other billboards - 2048`. It sends that to the renderer as a mod message every
+  tick, which reaches the mod's copy too. The renderer takes it as its budget, up to one and
+  a half times `MaxQuadsPerFrame` (24576 by default, SE-3381). In a steady frame the
+  impostors then fit, and the patch only has to step in when effects come in a burst.
   The renderer goes back to `MaxQuadsPerFrame` when the messages stop.
 - Once a minute the client plugin logs the frames' billboard totals while impostors are drawn:
   the peak count, the peak of other billboards, impostor quads dropped and the time its patch
@@ -1335,7 +1358,7 @@ one message under the SDK's 64 KiB payload limit.
 | Server, procedural asteroids | a pass a second on a background thread, generating seed cells for at most 200 ms; their builds share the build slots |
 | Server, new grid groups | `NewGridBuildsPerMinute` (30) first builds per minute of groups found after the world loaded, the largest first; the pieces of a ship shot apart don't all build at once (SE-1412) |
 | Network per player | `ShapeBytesPerSecond` (32 KB/s) for shapes, about 74 bytes per moving impostor per second |
-| Client | `MaxQuadsPerFrame` quads per frame (16384) |
+| Client | `MaxQuadsPerFrame` quads per frame (16384), up to one and a half times that with the client plugin |
 | Client plugin, render thread | its `PrepareList` patch: 7 µs per frame, 25 µs while every 14th frame is over the limit by 1182 impostor quads, 0.7 ms at most (`tests/billboards.py`, about 33000 billboards, Ryzen 9800X3D) |
 
 Typical shapes, measured on the test grids: see the test results in the ticket.
