@@ -835,7 +835,6 @@ namespace Impostors
             var camera = MyAPIGateway.Session.Camera;
             if (camera == null)
                 return;
-            var limit = PickLimit();
             var used = tick % 10 == 0 ? ServerQuads(camera) : 0;
             early.Update(
                 camera,
@@ -845,27 +844,10 @@ namespace Impostors
                     : MyAPIGateway.Session.SessionSettings.ViewDistance,
                 minPixels,
                 local ? camera.FarPlaneDistance : 0,
-                Math.Max(0, limit - used),
-                limit,
+                Math.Max(0, maxQuads - used),
+                maxQuads,
                 BehindPlanet
             );
-        }
-
-        // Quads this frame may draw: the server's MaxQuadsPerFrame, and half more while the
-        // client plugin says the frame's other billboards leave room for them (SE-3381)
-        private int QuadLimit()
-        {
-            return tick - frameBudgetTick <= BudgetTicks
-                ? MathHelper.Clamp(frameBudget, 0, maxQuads + maxQuads / 2)
-                : maxQuads;
-        }
-
-        // The same for picking the levels, but never below the server's limit: a still view
-        // keeps the lowest budget of the last minute, so one burst of effects would leave the
-        // asteroids coarse for that long. The draw makes room for the burst.
-        private int PickLimit()
-        {
-            return Math.Max(maxQuads, QuadLimit());
         }
 
         // Quads the server's impostors in view draw, by the same rules as Draw: none for one
@@ -2059,7 +2041,10 @@ namespace Impostors
             }
             visible.Sort((a, b) => b.Rank.CompareTo(a.Rank));
 
-            budget = QuadLimit();
+            // The client plugin's budget while it keeps sending it, the server's otherwise
+            budget = maxQuads;
+            if (tick - frameBudgetTick <= BudgetTicks)
+                budget = MathHelper.Clamp(frameBudget, 0, maxQuads);
 
             // One over the budget is drawn at a coarser level we have, or left out, which leaves
             // room for smaller ones behind it. One quad each: the surface pattern comes after.

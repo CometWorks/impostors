@@ -61,11 +61,10 @@ Notes:
   - The client plugin draws with the same code, so it gets the budget the same way.
   - The client counts the quads it really draws, those facing the camera, and never draws
     more than the budget.
-  - The client plugin measures the room the frame's other billboards leave. Its clients draw
-    up to one and a half times `MaxQuadsPerFrame` while there is room, and less when effects
-    need it. When a frame is over 32768 anyway, the plugin drops impostor quads before any
-    other billboard. A client with only the mod can't: it stays within `MaxQuadsPerFrame`,
-    and the other billboards are safe up to 32768 minus that. See
+  - The client plugin lowers the budget further, to the room the frame's other billboards
+    leave, and when a frame is over 32768 anyway it drops impostor quads before any other
+    billboard. A client with only the mod can't: there the other billboards are safe only up
+    to 32768 minus `MaxQuadsPerFrame`. See
     [Billboard limit](Design.md#billboard-limit-se-664).
 - The cache is the `Storage/Impostors/Cache` folder in the server's data folder, see
   [Design](Design.md#server). On a cluster only the World Authority's counts, the nodes use

@@ -36,7 +36,7 @@ Billboard facts this design depends on (decompiled game 1.210):
 - 32768 billboards per frame for everything, vanilla effects included. The overflow is
   dropped silently, the last blend types first (see [Billboard limit](#billboard-limit-se-664)).
   The renderer caps itself at `MaxQuadsPerFrame` quads (16384 by default), which the server
-  sends with its Welcome, or at the room the client plugin measured. It counts only the impostors in the camera's frustum, the largest
+  sends with its Welcome. It counts only the impostors in the camera's frustum, the largest
   on screen first (towards the screen's edge they count less), and skips one that doesn't
   fit while smaller ones still may.
 - Billboards are depth tested against the scene but never write depth. The `Standard` blend
@@ -585,7 +585,7 @@ server's Welcome. Its Hello says so (a fifth byte).
   Neither side picks the asteroids within the camera's far plane, where the game draws the
   real ones. Before, the local service picked their levels once a second, so the right level
   came up to a second after a move.
-- The quad budget: the client fits its asteroids into the frame's budget less the quads the
+- The quad budget: the client fits its asteroids into `MaxQuadsPerFrame` less the quads the
   server's impostors in view draw, as for the early ones; the server's own fit no longer
   counts them. See "Client-picked levels" below.
 - `stats.txt` adds `picks`, `notices` and `noticelevels`. The server's per-player minute line
@@ -711,10 +711,7 @@ to spend. The budget was there, but the pick believed the server's impostors use
 
 The pick now charges what `Draw` would draw: nothing for the impostors `Draw` skips, and the
 camera-facing quads or the zone's actual mesh for the others. An asteroid behind a planet gets
-its coarsest level and takes nothing from the budget. The budget itself is the room that the
-client plugin measured (see [Billboard limit](#billboard-limit-se-664)), but at least
-`MaxQuadsPerFrame`: a still view holds the lowest budget of the last minute, so a burst of
-effects would leave the asteroids coarse long after it. The draw makes room for the burst.
+its coarsest level and takes nothing from the budget.
 
 `tests/dense_ring` replays both views from Gamma Station with stand-in safe zones and a near
 grid. It checks that no asteroid of 40 pixels or more is a box and that those of 80 or more
@@ -948,7 +945,7 @@ components were registered, not by their `Priority`.
 
 What each client gets:
 
-- The mod alone draws at most `MaxQuadsPerFrame` quads, sent by the server.
+- The mod and the client plugin draw at most the budget, `MaxQuadsPerFrame` from the server.
   They count the quads that really face the camera and keep the largest impostors on screen
   that fit, while still drawing far to near. A vanilla client with the mod only relies on
   this: other billboards are safe up to `32768 - MaxQuadsPerFrame` of them. The mod can't
@@ -959,11 +956,10 @@ What each client gets:
   knows impostor quads by their material, `ImpostorSquare`: a copy of the game's `Square`
   that the mod defines in `Data/TransparentMaterials.sbc` and the plugin adds itself when the
   world has no mod.
-- The client plugin also measures the room the last frame left:
-  `32768 - other billboards - 2048`. It sends that to the renderer as a mod message every
-  tick, which reaches the mod's copy too. The renderer takes it as its budget, up to one and
-  a half times `MaxQuadsPerFrame` (24576 by default, SE-3381). In a steady frame the
-  impostors then fit, and the patch only has to step in when effects come in a burst.
+- The client plugin also lowers the budget to the room the last frame left:
+  `32768 - other billboards - 2048`, never above `MaxQuadsPerFrame`. It sends that to the
+  renderer as a mod message every tick, which reaches the mod's copy too. In a steady frame
+  the impostors then fit, and the patch only has to step in when effects come in a burst.
   The renderer goes back to `MaxQuadsPerFrame` when the messages stop.
 - Once a minute the client plugin logs the frames' billboard totals while impostors are drawn:
   the peak count, the peak of other billboards, impostor quads dropped and the time its patch
@@ -1234,9 +1230,9 @@ game never reads it and draws those zones anyway.
   zone's color. The frame is the zone's world matrix.
 - The mod draws it as a translucent shell of flat quads in the zone's color: one per side of
   a box; a single one facing the camera for a sphere up to 1.25 pixels in radius on screen,
-  around a larger one 8 by 4 (32 quads) under 6 pixels, 16 by 8 (128)
-  under 25 and 32 by 16 (512) above, which keeps the outline within about half a pixel of a
-  circle. Seen face on a quad covers 2% of the light behind it;
+  around a larger one 8 by 4 (32 quads) under 6 pixels, 16 by 8 (128) under 25 and 32 by 16
+  (512) above, which keeps the outline within about half a pixel of a circle. Seen face on a
+  quad covers 2% of the light behind it;
   where the line of sight grazes it, up to 82% and paler, so the zone shows as a thin rim
   like the game's shield (fitted to comparison sheets, see [Safe zones](SafeZones.md)). The
   far half is drawn before the impostors inside the zone, the near half after them. Both
@@ -1362,7 +1358,7 @@ one message under the SDK's 64 KiB payload limit.
 | Server, procedural asteroids | a pass a second on a background thread, generating seed cells for at most 200 ms; their builds share the build slots |
 | Server, new grid groups | `NewGridBuildsPerMinute` (30) first builds per minute of groups found after the world loaded, the largest first; the pieces of a ship shot apart don't all build at once (SE-1412) |
 | Network per player | `ShapeBytesPerSecond` (32 KB/s) for shapes, about 74 bytes per moving impostor per second |
-| Client | `MaxQuadsPerFrame` quads per frame (16384), up to one and a half times that with the client plugin |
+| Client | `MaxQuadsPerFrame` quads per frame (16384) |
 | Client plugin, render thread | its `PrepareList` patch: 7 µs per frame, 25 µs while every 14th frame is over the limit by 1182 impostor quads, 0.7 ms at most (`tests/billboards.py`, about 33000 billboards, Ryzen 9800X3D) |
 
 Typical shapes, measured on the test grids: see the test results in the ticket.

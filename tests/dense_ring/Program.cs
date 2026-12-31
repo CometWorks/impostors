@@ -207,77 +207,62 @@ foreach (var view in views)
         $"{view.name}: the server's impostors take what they draw, {used} quads"
     );
 
-    Set("tick", 100);
-    Set("frameBudgetTick", 100);
-    Set("frameBudget", 30000);
-    var limit = (int)Call("QuadLimit");
-    Check(limit == 24576, $"{view.name}: with the client plugin the frame may take {limit}");
-    Set("frameBudget", 9000);
-    Check((int)Call("QuadLimit") == 9000, $"{view.name}: less when other billboards need it");
-    Check((int)Call("PickLimit") == 16384, $"{view.name}: which doesn't coarsen the levels");
-    Set("frameBudgetTick", -100);
-    Check((int)Call("QuadLimit") == 16384, $"{view.name}: without the plugin the server's limit");
-
     var hides =
         (Func<Vector3D, Vector3D, bool>)
             typeof(ImpostorRenderer)
                 .GetMethod("BehindPlanet", Private)
                 .CreateDelegate(typeof(Func<Vector3D, Vector3D, bool>), renderer);
-    foreach (var frame in new[] { frameLimit, limit })
-    {
-        // Away and back: a still view holds the lowest budget of the last minute
-        control.Reverse = true;
-        picker.Update(
-            camera,
-            tick = (tick / 10 + 1) * 10,
-            400000,
-            3,
-            0,
-            frame - used,
-            frame,
-            hides
-        );
-        control.Reverse = false;
-        tick += 10;
-        for (int i = 0; i < 60; i++)
-            picker.Update(camera, tick++, 400000, 3, 0, frame - used, frame, hides);
-        var matrix = MatrixD.Transpose(camera.WorldMatrix);
-        var perRadian = control.Size.Y / 2 / Math.Tan(MathHelper.ToRadians(35f));
-        var drawn = shown
-            .Values.Where(x =>
-                ImpostorRenderer.InView(camera, matrix, x.State.Position, x.State.Radius)
-                && !hides(control.Position, x.State.Position)
+    // Away and back: a still view holds the lowest budget of the last minute
+    control.Reverse = true;
+    picker.Update(
+        camera,
+        tick = (tick / 10 + 1) * 10,
+        400000,
+        3,
+        0,
+        frameLimit - used,
+        frameLimit,
+        hides
+    );
+    control.Reverse = false;
+    tick += 10;
+    for (int i = 0; i < 60; i++)
+        picker.Update(camera, tick++, 400000, 3, 0, frameLimit - used, frameLimit, hides);
+    var matrix = MatrixD.Transpose(camera.WorldMatrix);
+    var perRadian = control.Size.Y / 2 / Math.Tan(MathHelper.ToRadians(35f));
+    var drawn = shown
+        .Values.Where(x =>
+            ImpostorRenderer.InView(camera, matrix, x.State.Position, x.State.Radius)
+            && !hides(control.Position, x.State.Position)
+        )
+        .Select(x =>
+            (
+                pixels: 2
+                    * x.State.Radius
+                    / Vector3D.Distance(x.State.Position, control.Position)
+                    * perRadian,
+                lod: x.Shape.Lod,
+                quads: x.Shape.Count / 2
             )
-            .Select(x =>
-                (
-                    pixels: 2
-                        * x.State.Radius
-                        / Vector3D.Distance(x.State.Position, control.Position)
-                        * perRadian,
-                    lod: x.Shape.Lod,
-                    quads: x.Shape.Count / 2
+        )
+        .ToArray();
+    foreach (var (low, high) in new[] { (20, 40), (40, 80), (80, 9999) })
+        Console.WriteLine(
+            $"  {view.name}, {low} pixels and up: "
+                + string.Join(
+                    ", ",
+                    drawn
+                        .Where(x => x.pixels >= low && x.pixels < high)
+                        .GroupBy(x => x.lod)
+                        .OrderBy(g => g.Key)
+                        .Select(g => $"{g.Count()} at level {g.Key}")
                 )
-            )
-            .ToArray();
-        foreach (var (low, high) in new[] { (20, 40), (40, 80), (80, 9999) })
-            Console.WriteLine(
-                $"  {view.name}, {frame} quads, {low} pixels and up: "
-                    + string.Join(
-                        ", ",
-                        drawn
-                            .Where(x => x.pixels >= low && x.pixels < high)
-                            .GroupBy(x => x.lod)
-                            .OrderBy(g => g.Key)
-                            .Select(g => $"{g.Count()} at level {g.Key}")
-                    )
-            );
-        Check(
-            drawn.All(x => x.pixels < 40 || x.lod > 2)
-                && drawn.All(x => x.pixels < 80 || x.lod >= 8),
-            $"{view.name}, {frame} quads: no box from 40 pixels, level 8 from 80"
         );
-        Check(drawn.Sum(x => x.quads) <= frame - used, $"{view.name}, {frame} quads: they fit");
-    }
+    Check(
+        drawn.All(x => x.pixels < 40 || x.lod > 2) && drawn.All(x => x.pixels < 80 || x.lod >= 8),
+        $"{view.name}: no box from 40 pixels, level 8 from 80"
+    );
+    Check(drawn.Sum(x => x.quads) <= frameLimit - used, $"{view.name}: they fit");
 }
 
 public class Session : DispatchProxy

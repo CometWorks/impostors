@@ -88,7 +88,7 @@ ap.add_pack = add_missing_pack
 
 
 def plugin_config(**settings) -> str:
-    """With IMP_MAX_QUADS as MaxQuadsPerFrame, the client may draw half more"""
+    """With IMP_MAX_QUADS as MaxQuadsPerFrame"""
     if "IMP_MAX_QUADS" in os.environ:
         settings["MaxQuadsPerFrame"] = int(os.environ["IMP_MAX_QUADS"])
     return base_config(**settings)
