@@ -823,34 +823,15 @@ namespace Impostors
         }
 
         // The early asteroids out to the server's range, the view distance until it says, and
-        // with the room the server's impostors in view leave in the quad budget, half of their
-        // quads facing the camera. Locally not those the game draws itself, within the far
-        // plane.
+        // with the room the server's impostors in view leave in the quad budget. Locally not
+        // those the game draws itself, within the far plane.
         private void UpdateEarly()
         {
             var camera = MyAPIGateway.Session.Camera;
             if (camera == null)
                 return;
-            var used = 0;
-            if (tick % 10 == 0)
-            {
-                var view = MatrixD.Transpose(camera.WorldMatrix);
-                foreach (var impostor in impostors.Values)
-                {
-                    if (
-                        !impostor.Early
-                        && impostor.Shape != null
-                        && InView(
-                            camera,
-                            view,
-                            impostor.State.Position + shift,
-                            impostor.State.Radius,
-                            EarlyAsteroids.ViewMargin(camera)
-                        )
-                    )
-                        used += impostor.Shape.Count / 2;
-                }
-            }
+            var limit = QuadLimit();
+            var used = tick % 10 == 0 ? ServerQuads(camera) : 0;
             early.Update(
                 camera,
                 tick,
@@ -859,9 +840,50 @@ namespace Impostors
                     : MyAPIGateway.Session.SessionSettings.ViewDistance,
                 minPixels,
                 local ? camera.FarPlaneDistance : 0,
-                Math.Max(0, maxQuads - used),
-                maxQuads
+                Math.Max(0, limit - used),
+                limit,
+                BehindPlanet
             );
+        }
+
+        // Quads this frame may draw: the server's MaxQuadsPerFrame, and half more while the
+        // client plugin says the frame's other billboards leave room for them (SE-3381)
+        private int QuadLimit()
+        {
+            return tick - frameBudgetTick <= BudgetTicks
+                ? MathHelper.Clamp(frameBudget, 0, maxQuads + maxQuads / 2)
+                : maxQuads;
+        }
+
+        // Quads the server's impostors in view draw, by the same rules as Draw: none for one
+        // whose real entity draws or that a planet hides, and a safe zone's mesh for its size.
+        // Charged for all of those, a few dozen safe zones and near grids left the asteroids
+        // next to nothing, and they came out as boxes (SE-3381).
+        private int ServerQuads(VRage.ModAPI.IMyCamera camera)
+        {
+            var eye = camera.Position;
+            var view = MatrixD.Transpose(camera.WorldMatrix);
+            var margin = EarlyAsteroids.ViewMargin(camera);
+            var used = 0;
+            foreach (var impostor in impostors.Values)
+            {
+                if (impostor.Early || impostor.Shape == null || RealDraws(impostor))
+                    continue;
+                var center = impostor.State.Position + shift;
+                if (
+                    InView(camera, view, center, impostor.State.Radius, margin)
+                    && !BehindPlanet(eye, center)
+                )
+                    used += Cost(impostor, impostor.Shape, eye, false);
+            }
+            return used;
+        }
+
+        // The real entity draws itself. Locally every entity is real, the service sends only
+        // those the game doesn't draw.
+        private bool RealDraws(ClientImpostor impostor)
+        {
+            return impostor.Ready && !local && !compare && shift == Vector3D.Zero;
         }
 
         // Tells the server about a zoomed view or a spectator camera (see Protocol.View): when
@@ -1970,16 +1992,17 @@ namespace Impostors
                 if (Vector3D.DistanceSquared(eye, center) <= (double)radius * radius)
                     continue;
 
-                // The real entity draws itself. Until then, while a grid or safe zone is still
-                // streaming in, the impostor stands in for it. Locally every entity is real, the
-                // service sends only those the game doesn't draw.
-                if (!local && !compare && shift == Vector3D.Zero)
-                {
-                    if (impostor.Ready)
-                        continue;
-                    if (MyAPIGateway.Entities.EntityExists(impostor.State.Id))
-                        standIns++;
-                }
+                // Until the real entity draws, while a grid or safe zone is still streaming in,
+                // the impostor stands in for it
+                if (RealDraws(impostor))
+                    continue;
+                if (
+                    !local
+                    && !compare
+                    && shift == Vector3D.Zero
+                    && MyAPIGateway.Entities.EntityExists(impostor.State.Id)
+                )
+                    standIns++;
 
                 visible.Add(impostor);
             }
@@ -2023,10 +2046,7 @@ namespace Impostors
             }
             visible.Sort((a, b) => b.Rank.CompareTo(a.Rank));
 
-            // The client plugin's budget while it keeps sending it, the server's otherwise
-            budget = maxQuads;
-            if (tick - frameBudgetTick <= BudgetTicks)
-                budget = MathHelper.Clamp(frameBudget, 0, maxQuads);
+            budget = QuadLimit();
 
             // One over the budget is drawn at a coarser level we have, or left out, which leaves
             // room for smaller ones behind it. One quad each: the surface pattern comes after.

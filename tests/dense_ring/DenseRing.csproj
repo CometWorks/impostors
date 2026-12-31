@@ -5,10 +5,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="ImpostorsMod" HintPath="../../ImpostorsMod/bin/$(Configuration)/net48/ImpostorsMod.dll" />
+    <Reference
+      Include="ImpostorsMod"
+      HintPath="../../ImpostorsMod/bin/$(Configuration)/net48/ImpostorsMod.dll"
+    />
     <Reference Include="VRage.Math" HintPath="$(Bin64Dir)VRage.Math.dll" />
     <Reference Include="VRage.Game" HintPath="$(Bin64Dir)VRage.Game.dll" />
     <Reference Include="VRage.Library" HintPath="$(Bin64Dir)VRage.Library.dll" />
+    <Reference Include="Sandbox.Common" HintPath="$(Bin64Dir)Sandbox.Common.dll" />
     <Reference Include="VRage" HintPath="$(Bin64Dir)VRage.dll" />
   </ItemGroup>
 </Project>

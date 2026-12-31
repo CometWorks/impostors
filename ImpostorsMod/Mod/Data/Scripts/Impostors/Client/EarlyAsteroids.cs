@@ -275,7 +275,8 @@ namespace Impostors
             double minPixels,
             double drawnRange,
             int budget,
-            int maxQuads
+            int maxQuads,
+            Func<Vector3D, Vector3D, bool> hidden
         )
         {
             if (failed || camera == null)
@@ -283,7 +284,7 @@ namespace Impostors
             try
             {
                 if (tick % 10 == 0 && Due(camera, tick))
-                    Pick(camera, tick, range, minPixels, drawnRange, budget, maxQuads);
+                    Pick(camera, tick, range, minPixels, drawnRange, budget, maxQuads, hidden);
                 Load(tick);
             }
             catch (Exception e)
@@ -354,7 +355,8 @@ namespace Impostors
             double minPixels,
             double drawnRange,
             int budget,
-            int maxQuads
+            int maxQuads,
+            Func<Vector3D, Vector3D, bool> hidden
         )
         {
             // Levels still loading aren't shown yet, kept they would stay the old view's
@@ -404,13 +406,10 @@ namespace Impostors
                 ClientImpostor shown;
                 if (impostors.TryGetValue(id, out shown) && shown.Early && shown.Ready)
                     continue;
-                var inView = ImpostorRenderer.InView(
-                    camera,
-                    view,
-                    k.State.Position,
-                    radius,
-                    margin
-                );
+                // One behind a planet isn't drawn: it takes nothing from the budget (SE-3381)
+                var inView =
+                    ImpostorRenderer.InView(camera, view, k.State.Position, radius, margin)
+                    && !hidden(pickEye, k.State.Position);
                 if (inView)
                     coarse += Quads(k, Finer(k, -1));
                 candidates.Add(
