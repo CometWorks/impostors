@@ -25,6 +25,11 @@ namespace Impostors
 
         public const int MaxQuads = 32 * 16;
 
+        // Up to this radius in pixels a sphere is a dot without a visible outline: a single
+        // square with the area of the sphere's disk, in the plane of the screen (SE-3381)
+        private const double DotPixels = 1.25;
+        public static readonly ZoneQuad[] Dot = BuildDot();
+
         private static readonly ZoneQuad[][] spheres = new ZoneQuad[SphereSegments.Length][];
         private static ZoneQuad[] box;
 
@@ -33,11 +38,29 @@ namespace Impostors
         {
             if (isBox)
                 return box ?? (box = BuildBox());
+            if (pixels <= DotPixels)
+                return Dot;
             // The last level takes any size, double.MaxValue for a camera inside the zone too
             var i = 0;
             while (i < SpherePixels.Length - 1 && pixels > SpherePixels[i])
                 i++;
             return spheres[i] ?? (spheres[i] = BuildSphere(SphereSegments[i]));
+        }
+
+        // Facing backward like a camera's matrix, towards the viewer
+        private static ZoneQuad[] BuildDot()
+        {
+            var s = (float)Math.Sqrt(Math.PI) / 2;
+            return new[]
+            {
+                Quad(
+                    new Vector3(-s, -s, 0),
+                    new Vector3(s, -s, 0),
+                    new Vector3(s, s, 0),
+                    new Vector3(-s, s, 0),
+                    Vector3.Backward
+                ),
+            };
         }
 
         private static Vector3 OnSphere(int ring, int segment, int segments)

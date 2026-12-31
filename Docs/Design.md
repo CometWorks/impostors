@@ -585,8 +585,8 @@ server's Welcome. Its Hello says so (a fifth byte).
   Neither side picks the asteroids within the camera's far plane, where the game draws the
   real ones. Before, the local service picked their levels once a second, so the right level
   came up to a second after a move.
-- The quad budget: the client fits its asteroids into `MaxQuadsPerFrame` less half the quads
-  of the server's impostors in view, as for the early ones; the server's own fit no longer
+- The quad budget: the client fits its asteroids into `MaxQuadsPerFrame` less the quads the
+  server's impostors in view draw, as for the early ones; the server's own fit no longer
   counts them. See "Client-picked levels" below.
 - `stats.txt` adds `picks`, `notices` and `noticelevels`. The server's per-player minute line
   counts the asteroids the client picks, how many of them lack levels it may show, and how
@@ -633,7 +633,7 @@ Now, each time the client looks its asteroids up:
 
 - Only those in the view, widened by the eighth of the field of view that makes it look them
   up again, take from the budget, and so do only the server's impostors in it. The others
-  get their coarsest level.
+  get their coarsest level, and so do those behind a planet.
 - Those in view are sized for the zoomed view: the camera's `FovWithZoom` and screen height
   against the server's 1080p, 70° estimate, 32 times at most. That covers the rifle's sight,
   camera blocks and turrets. A change of the field of view by 5% looks them up again.
@@ -695,6 +695,28 @@ dotnet build ImpostorsMod -p:RunPostBuildEvent=Never
 dotnet run --project tests/dense_ring -- \
     ~/.steam/steam/steamapps/workshop/content/244850/3828049259/ImpostorsAsteroidPack.dat
 ```
+
+### Quads charged for hidden impostors (SE-3381)
+
+From Gamma Station of the live Octahedron world most of the ring still came out as boxes, some
+of them over 40 pixels wide. The levels matched a pick that had nothing but that last eighth
+to spend. The budget was there, but the pick believed the server's impostors used it up:
+
+- A spherical safe zone cost 256 quads at any distance. A far one draws 32, and since this
+  change a single one up to 2.5 pixels across.
+- An impostor whose real entity the client draws was charged too. On a cluster the grids of
+  another node keep their impostors on the client, so near a station that is a standing cost.
+- An impostor behind a planet was charged, and the 300 ring asteroids behind the planet got
+  about 2000 quads.
+
+The pick now charges what `Draw` would draw: nothing for the impostors `Draw` skips, and the
+camera-facing quads or the zone's actual mesh for the others. An asteroid behind a planet gets
+its coarsest level and takes nothing from the budget.
+
+`tests/dense_ring` replays both views from Gamma Station with stand-in safe zones and a near
+grid. It checks that no asteroid of 40 pixels or more is a box and that those of 80 or more
+have at least level 8. `tests/gamma_view.py` takes both views in the game with safe zones
+hidden behind the planet, and saves screenshots, levels and frame times.
 
 ### Still views keep their levels (SE-1097)
 
@@ -1207,9 +1229,10 @@ game never reads it and draws those zones anyway.
   a leading 0 where other shapes have their level, sphere or box, the half extents and the
   zone's color. The frame is the zone's world matrix.
 - The mod draws it as a translucent shell of flat quads in the zone's color: one per side of
-  a box; around a sphere 8 by 4 (32 quads) under 6 pixels in radius on screen, 16 by 8 (128)
-  under 25 and 32 by 16 (512) above, which keeps the outline within about half a pixel of a
-  circle. Seen face on a quad covers 2% of the light behind it;
+  a box; a single one facing the camera for a sphere up to 1.25 pixels in radius on screen,
+  around a larger one 8 by 4 (32 quads) under 6 pixels, 16 by 8 (128) under 25 and 32 by 16
+  (512) above, which keeps the outline within about half a pixel of a circle. Seen face on a
+  quad covers 2% of the light behind it;
   where the line of sight grazes it, up to 82% and paler, so the zone shows as a thin rim
   like the game's shield (fitted to comparison sheets, see [Safe zones](SafeZones.md)). The
   far half is drawn before the impostors inside the zone, the near half after them. Both

@@ -48,13 +48,16 @@ its edge-on faces, as the game's shield does.
 | Zone | Radius on screen | Quads |
 |---|---|---:|
 | Box | any | 6 |
-| Sphere | under 6 px | 32 (8 x 4) |
+| Sphere | up to 1.25 px | 1 |
+| Sphere | 1.25 to 6 px | 32 (8 x 4) |
 | Sphere | 6 to 25 px | 128 (16 x 8) |
 | Sphere | over 25 px | 512 (32 x 16) |
 
-Each size keeps the outline within about half a pixel of a circle. On a 1080p screen a 500 m
-sphere is over 25 px in radius out to about 15 km, under 6 px past about 64 km. All the quads
-count against `MaxQuadsPerFrame`, since both halves of the shell are drawn.
+A sphere up to 2.5 pixels across is a dot: one square facing the camera, with the area and
+the average color of the bubble. Each larger size keeps the outline within about half a pixel
+of a circle. On a 1080p screen a 500 m sphere is over 25 px in radius out to about 15 km,
+under 6 px past about 64 km and a dot past about 308 km. All the quads count against
+`MaxQuadsPerFrame`, since both halves of the shell are drawn.
 
 ## Grids and asteroids inside a zone
 

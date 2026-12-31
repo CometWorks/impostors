@@ -133,6 +133,11 @@ namespace Impostors
         private const int ZoneRimPower = 6;
         private const float ZoneRimWhite = 0.4f;
 
+        // The same for a zone drawn as a single quad: what both sides of the coarsest sphere
+        // cover and pale on average over its disk
+        private const float ZoneDotAlpha = 0.087f;
+        private const float ZoneDotWhite = 0.085f;
+
         // An impostor inside a safe zone is seen through the zone's surface: its colors are
         // blended ZoneTint towards the surface's color, the zone's color ZoneTintPale of the
         // way to white. Fitted to the colors of a ship in a zone, real against impostor, in
@@ -823,34 +828,14 @@ namespace Impostors
         }
 
         // The early asteroids out to the server's range, the view distance until it says, and
-        // with the room the server's impostors in view leave in the quad budget, half of their
-        // quads facing the camera. Locally not those the game draws itself, within the far
-        // plane.
+        // with the room the server's impostors in view leave in the quad budget. Locally not
+        // those the game draws itself, within the far plane.
         private void UpdateEarly()
         {
             var camera = MyAPIGateway.Session.Camera;
             if (camera == null)
                 return;
-            var used = 0;
-            if (tick % 10 == 0)
-            {
-                var view = MatrixD.Transpose(camera.WorldMatrix);
-                foreach (var impostor in impostors.Values)
-                {
-                    if (
-                        !impostor.Early
-                        && impostor.Shape != null
-                        && InView(
-                            camera,
-                            view,
-                            impostor.State.Position + shift,
-                            impostor.State.Radius,
-                            EarlyAsteroids.ViewMargin(camera)
-                        )
-                    )
-                        used += impostor.Shape.Count / 2;
-                }
-            }
+            var used = tick % 10 == 0 ? ServerQuads(camera) : 0;
             early.Update(
                 camera,
                 tick,
@@ -860,8 +845,40 @@ namespace Impostors
                 minPixels,
                 local ? camera.FarPlaneDistance : 0,
                 Math.Max(0, maxQuads - used),
-                maxQuads
+                maxQuads,
+                BehindPlanet
             );
+        }
+
+        // Quads the server's impostors in view draw, by the same rules as Draw: none for one
+        // whose real entity draws or that a planet hides, and a safe zone's mesh for its size.
+        // Charged for all of those, a few dozen safe zones and near grids left the asteroids
+        // next to nothing, and they came out as boxes (SE-3381).
+        private int ServerQuads(VRage.ModAPI.IMyCamera camera)
+        {
+            var eye = camera.Position;
+            var view = MatrixD.Transpose(camera.WorldMatrix);
+            var margin = EarlyAsteroids.ViewMargin(camera);
+            var used = 0;
+            foreach (var impostor in impostors.Values)
+            {
+                if (impostor.Early || impostor.Shape == null || RealDraws(impostor))
+                    continue;
+                var center = impostor.State.Position + shift;
+                if (
+                    InView(camera, view, center, impostor.State.Radius, margin)
+                    && !BehindPlanet(eye, center)
+                )
+                    used += Cost(impostor, impostor.Shape, eye, false);
+            }
+            return used;
+        }
+
+        // The real entity draws itself. Locally every entity is real, the service sends only
+        // those the game doesn't draw.
+        private bool RealDraws(ClientImpostor impostor)
+        {
+            return impostor.Ready && !local && !compare && shift == Vector3D.Zero;
         }
 
         // Tells the server about a zoomed view or a spectator camera (see Protocol.View): when
@@ -1970,16 +1987,17 @@ namespace Impostors
                 if (Vector3D.DistanceSquared(eye, center) <= (double)radius * radius)
                     continue;
 
-                // The real entity draws itself. Until then, while a grid or safe zone is still
-                // streaming in, the impostor stands in for it. Locally every entity is real, the
-                // service sends only those the game doesn't draw.
-                if (!local && !compare && shift == Vector3D.Zero)
-                {
-                    if (impostor.Ready)
-                        continue;
-                    if (MyAPIGateway.Entities.EntityExists(impostor.State.Id))
-                        standIns++;
-                }
+                // Until the real entity draws, while a grid or safe zone is still streaming in,
+                // the impostor stands in for it
+                if (RealDraws(impostor))
+                    continue;
+                if (
+                    !local
+                    && !compare
+                    && shift == Vector3D.Zero
+                    && MyAPIGateway.Entities.EntityExists(impostor.State.Id)
+                )
+                    standIns++;
 
                 visible.Add(impostor);
             }
@@ -2226,11 +2244,15 @@ namespace Impostors
         {
             var zone = impostor.Shape.Zone;
             var position = impostor.State.Position + shift;
-            var rotation = MatrixD.CreateFromQuaternion(impostor.State.Orientation);
+            var quads = ZoneQuads(impostor, eye);
+            var dot = quads == ZoneMesh.Dot;
+            var rotation = dot
+                ? MyAPIGateway.Session.Camera.WorldMatrix
+                : MatrixD.CreateFromQuaternion(impostor.State.Orientation);
             var color = zone.Color.ToVector3();
             var quad = new MyQuadD();
 
-            foreach (var q in ZoneQuads(impostor, eye))
+            foreach (var q in quads)
             {
                 if (drawnQuads >= budget)
                 {
@@ -2248,8 +2270,9 @@ namespace Impostors
 
                 var rim = 1 - Math.Abs(cosine);
                 var edge = (float)Math.Pow(rim, ZoneRimPower);
-                var alpha = Math.Min(1, ZoneAlpha + ZoneRimAlpha * edge);
-                var tint = Vector3.Lerp(color, Vector3.One, ZoneRimWhite * edge);
+                var alpha = dot ? ZoneDotAlpha : Math.Min(1, ZoneAlpha + ZoneRimAlpha * edge);
+                var white = dot ? ZoneDotWhite : ZoneRimWhite * edge;
+                var tint = Vector3.Lerp(color, Vector3.One, white);
                 quad.Point0 =
                     position + Vector3D.TransformNormal(q.P0 * zone.HalfExtents, rotation);
                 quad.Point1 =

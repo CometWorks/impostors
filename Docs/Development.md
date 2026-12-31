@@ -159,6 +159,9 @@ the whitelist, loading the mod in the game does.
   view, the quads and the levels, before SE-971 (`old`) or since (`new`).
   `tests/ring_levels.py <tag>` takes the same spots and zooms in the game, offline with the
   client plugin and the pack, and saves a screenshot and the stats of each (SE-971).
+- `tests/gamma_view.py <tag>` takes the ring from Gamma Station in both directions in the
+  game, with safe zones hidden behind the planet: screenshots, levels by size on screen, and
+  frame times (SE-3381).
 - `tests/ring_still.py <pack> old|new [--used MAX]` replays a still view's picks of the same
   spots, the level each asteroid shows fed back into the next pick, and counts the level
   changes; `--used` lets the server's impostors take up to that many quads, drawn anew each

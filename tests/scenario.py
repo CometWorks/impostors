@@ -358,6 +358,24 @@ def run_zones(api):
     i = impostors.get(zone.entity_id, {})
     check("Zone 128 quads at 12 km", i.get("zonequads") == "128", i)
 
+    # A dot past 206 km on a 720p screen
+    for km, quads in ((195, "32"), (220, "1")):
+        api.character_teleport(
+            zone.position[0], zone.position[1] + km * 1000, zone.position[2]
+        )
+        totals, impostors = wait_stats(
+            lambda i: i.get(zone.entity_id, {}).get("zonequads") == quads
+            and drawn(i, zone),
+            60,
+        )
+        i = impostors.get(zone.entity_id, {})
+        check(
+            f"Zone {quads} quads at {km} km",
+            i.get("zonequads") == quads and drawn(impostors, zone),
+            i,
+        )
+        print("screenshot", shot(api, f"{km}km-Zone", zone.position))
+
     # Hand-off: within the sync distance the real zone replicates, its impostor hides
     api.character_teleport(zone.position[0], zone.position[1] + 2000, zone.position[2])
     totals, impostors = wait_stats(
