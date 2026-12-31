@@ -148,8 +148,9 @@ var views = new[]
     ),
 };
 
-// 32 safe zones that draw their coarsest mesh, 32 quads each, half of them behind the planet,
-// and a near grid the game draws itself
+// 32 safe zones, half of them behind the planet. Of the others 12 draw their coarsest mesh, 32
+// quads each, and 4 are so far that they draw a single quad. And a near grid the game draws
+// itself.
 var others = (Dictionary<long, ClientImpostor>)Get("impostors");
 ClientShape Shape(bool isZone, ZoneShape zone, int count)
 {
@@ -167,9 +168,10 @@ foreach (var view in views)
     for (int i = 0; i < 32; i++)
     {
         var hidden = i % 2 == 1;
+        var far = i % 8 == 0 ? 6 : 1;
         var center = hidden
             ? -control.Position * (1 + i * 0.001)
-            : control.Position + view.forward * 100000 + view.up * (50000 + 100 * i);
+            : control.Position + (view.forward * 100000 + view.up * (50000 + 100 * i)) * far;
         others[i + 1] = new ClientImpostor
         {
             State = new ImpostorState
@@ -201,7 +203,7 @@ foreach (var view in views)
     };
     var used = (int)Call("ServerQuads", camera);
     Check(
-        used == 16 * 32,
+        used == 12 * 32 + 4,
         $"{view.name}: the server's impostors take what they draw, {used} quads"
     );
 

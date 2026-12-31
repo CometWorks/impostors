@@ -27,7 +27,9 @@ SOURCE = (
 
 # Pixel size in C#, and the quads of the sphere expected for it (segments * rings)
 CASES = (
-    ("0", 8 * 4),
+    ("0", 1),
+    ("1.25", 1),
+    ("1.26", 8 * 4),
     ("6", 8 * 4),
     ("21", 16 * 8),
     ("29", 32 * 16),

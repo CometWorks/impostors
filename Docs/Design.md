@@ -702,7 +702,8 @@ From Gamma Station of the live Octahedron world most of the ring still came out 
 of them over 40 pixels wide. The levels matched a pick that had nothing but that last eighth
 to spend. The budget was there, but the pick believed the server's impostors used it up:
 
-- A spherical safe zone cost 256 quads at any distance. A far one draws 32.
+- A spherical safe zone cost 256 quads at any distance. A far one draws 32, and since this
+  change a single one up to 2.5 pixels across.
 - An impostor whose real entity the client draws was charged too. On a cluster the grids of
   another node keep their impostors on the client, so near a station that is a standing cost.
 - An impostor behind a planet was charged, and the 300 ring asteroids behind the planet got
@@ -1232,7 +1233,8 @@ game never reads it and draws those zones anyway.
   a leading 0 where other shapes have their level, sphere or box, the half extents and the
   zone's color. The frame is the zone's world matrix.
 - The mod draws it as a translucent shell of flat quads in the zone's color: one per side of
-  a box; around a sphere 8 by 4 (32 quads) under 6 pixels in radius on screen, 16 by 8 (128)
+  a box; a single one facing the camera for a sphere up to 1.25 pixels in radius on screen,
+  around a larger one 8 by 4 (32 quads) under 6 pixels, 16 by 8 (128)
   under 25 and 32 by 16 (512) above, which keeps the outline within about half a pixel of a
   circle. Seen face on a quad covers 2% of the light behind it;
   where the line of sight grazes it, up to 82% and paler, so the zone shows as a thin rim

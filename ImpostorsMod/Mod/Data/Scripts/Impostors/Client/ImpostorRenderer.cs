@@ -133,6 +133,11 @@ namespace Impostors
         private const int ZoneRimPower = 6;
         private const float ZoneRimWhite = 0.4f;
 
+        // The same for a zone drawn as a single quad: what both sides of the coarsest sphere
+        // cover and pale on average over its disk
+        private const float ZoneDotAlpha = 0.087f;
+        private const float ZoneDotWhite = 0.085f;
+
         // An impostor inside a safe zone is seen through the zone's surface: its colors are
         // blended ZoneTint towards the surface's color, the zone's color ZoneTintPale of the
         // way to white. Fitted to the colors of a ship in a zone, real against impostor, in
@@ -2254,11 +2259,15 @@ namespace Impostors
         {
             var zone = impostor.Shape.Zone;
             var position = impostor.State.Position + shift;
-            var rotation = MatrixD.CreateFromQuaternion(impostor.State.Orientation);
+            var quads = ZoneQuads(impostor, eye);
+            var dot = quads == ZoneMesh.Dot;
+            var rotation = dot
+                ? MyAPIGateway.Session.Camera.WorldMatrix
+                : MatrixD.CreateFromQuaternion(impostor.State.Orientation);
             var color = zone.Color.ToVector3();
             var quad = new MyQuadD();
 
-            foreach (var q in ZoneQuads(impostor, eye))
+            foreach (var q in quads)
             {
                 if (drawnQuads >= budget)
                 {
@@ -2276,8 +2285,9 @@ namespace Impostors
 
                 var rim = 1 - Math.Abs(cosine);
                 var edge = (float)Math.Pow(rim, ZoneRimPower);
-                var alpha = Math.Min(1, ZoneAlpha + ZoneRimAlpha * edge);
-                var tint = Vector3.Lerp(color, Vector3.One, ZoneRimWhite * edge);
+                var alpha = dot ? ZoneDotAlpha : Math.Min(1, ZoneAlpha + ZoneRimAlpha * edge);
+                var white = dot ? ZoneDotWhite : ZoneRimWhite * edge;
+                var tint = Vector3.Lerp(color, Vector3.One, white);
                 quad.Point0 =
                     position + Vector3D.TransformNormal(q.P0 * zone.HalfExtents, rotation);
                 quad.Point1 =
