@@ -19,6 +19,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\BuildTiming.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\CellVolume.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ClientMessage.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Impostors\RepeatAllowance.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\GridSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ImpostorEntry.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Impostors\ImpostorRegistry.cs" />

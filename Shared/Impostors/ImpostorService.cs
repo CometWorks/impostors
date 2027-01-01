@@ -83,6 +83,10 @@ public sealed class ImpostorService : IDisposable
 
     // Players who sent a message we could not read, each logged once
     private readonly HashSet<ulong> unreadable = new();
+
+    // What each player may get again. Not in its Viewer, which starts over when the player's
+    // client does
+    private readonly Dictionary<ulong, RepeatAllowance> repeats = new();
     private int tick;
 
     // Game thread time of the registry's updates since the last minute's log line, all of it
@@ -179,6 +183,7 @@ public sealed class ImpostorService : IDisposable
         public readonly ChunkSender Chunks = new();
         public int Resends;
         public int Wholes;
+        public int Refused;
         public int Obsolete;
 
         public Viewer(ulong steamId, bool local)
@@ -637,7 +642,7 @@ public sealed class ImpostorService : IDisposable
                 + $"for the quad budget at most, {viewer.ClientPicked} asteroids picked by the client, "
                 + $"{viewer.ClientMissing} of them missing levels, {viewer.ClientEmpty} without any; "
                 + $"{viewer.Chunks.ChunksSent} chunks ({viewer.Chunks.BytesSent / 1024} KB), {viewer.Chunks.ResentChunks} of them again "
-                + $"on {viewer.Resends} requests, {viewer.Wholes} whole shapes resent, {viewer.Obsolete} requests for old versions, "
+                + $"on {viewer.Resends} requests, {viewer.Wholes} whole shapes resent, {viewer.Refused} refused, {viewer.Obsolete} requests for old versions, "
                 + $"{viewer.Chunks.Queued} shapes queued"
         );
         viewer.Chunks.ChunksSent = 0;
@@ -645,6 +650,7 @@ public sealed class ImpostorService : IDisposable
         viewer.Chunks.ResentChunks = 0;
         viewer.Resends = 0;
         viewer.Wholes = 0;
+        viewer.Refused = 0;
         viewer.Obsolete = 0;
         viewer.Picks = 0;
         viewer.PickTicks = 0;
@@ -889,6 +895,14 @@ public sealed class ImpostorService : IDisposable
         {
             viewer.Resends++;
             viewer.Chunks.Resend(id, version, shape, r);
+            return;
+        }
+
+        if (!repeats.TryGetValue(viewer.SteamId, out var allowance))
+            repeats[viewer.SteamId] = allowance = new RepeatAllowance();
+        if (!allowance.Take(shape.Length, tick, config.ShapeBytesPerSecond))
+        {
+            viewer.Refused++;
             return;
         }
 
