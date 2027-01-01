@@ -7,6 +7,7 @@ using System.Threading;
 using HarmonyLib;
 using Impostors;
 using Sandbox.Game.Entities.Planet;
+using Sandbox.Game.World;
 using Sandbox.ModAPI;
 using Shared.Logging;
 using VRage.FileSystem;
@@ -245,8 +246,21 @@ public static class BillboardPriority
         // The mod lights the quads for where they are drawn
         if (early && !onTop && !earlyFailed)
             MyAPIGateway.Utilities.SendModMessage(ImpostorRenderer.HdrMessage, true);
+        MyAPIGateway.Utilities.SendModMessage(ImpostorRenderer.FogMessage, WeatherFog());
         if (++tick % 3600 == 0)
             LogSummary();
+    }
+
+    // How much the game's fog covers of the sky and of geometry at the distance where it stops
+    // getting denser (Lighting/LightDir.hlsl and Fog.hlsli)
+    private static Vector2 WeatherFog()
+    {
+        const float farthest = 1000f;
+        var fog = MySector.FogProperties;
+        return new Vector2(
+            fog.FogSkybox,
+            fog.FogMultiplier * (1f - (float)Math.Exp(-farthest * fog.FogDensity))
+        );
     }
 
     // The camera and the atmospheres of the planets, for the render thread

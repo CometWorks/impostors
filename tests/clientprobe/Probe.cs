@@ -6,6 +6,7 @@ using HarmonyLib;
 using Sandbox.Engine.Utils;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Gui;
+using Sandbox.Game.SessionComponents;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
 using VRage;
@@ -37,6 +38,7 @@ namespace ImpostorsClientProbe;
 //   the middle of its voxels, into voxelcenter-result.txt, then the file goes.
 // - sun.txt ("x y z") holds the direction to the sun there, so a test steps the time of day
 //   without waiting for it. The world needs sun rotation off, or the game turns it back.
+// - fog.txt ("sky multiplier density r g b") holds the weather's fog at these values
 // - exposure.txt ("luminance") turns the eye adaptation off and exposes every frame for that
 //   constant scene luminance (the game's ConstantLuminance); without the file it goes back.
 // - frames.txt ("label") records update and render frame times into frames-<label>.txt, see
@@ -90,6 +92,7 @@ public class Probe : IPlugin
         VoxelRay();
         VoxelCenter();
         Exposure();
+        Fog();
 
         var camera = MySector.MainCamera;
         if (camera == null)
@@ -130,6 +133,26 @@ public class Probe : IPlugin
             .ToArray();
         if (words.Length == 3)
             sun = Vector3.Normalize(new Vector3(words[0], words[1], words[2]));
+    }
+
+    // The weather's own fog, through the overrides mods have for it
+    private static void Fog()
+    {
+        var weather = MySession.Static?.GetComponent<MySectorWeatherComponent>();
+        if (weather == null)
+            return;
+        var file = Path.Combine(MyFileSystem.UserDataPath, "fog.txt");
+        var values = File.Exists(file)
+            ? File.ReadAllText(file)
+                .Split((char[])null, StringSplitOptions.RemoveEmptyEntries)
+                .Select(w => float.Parse(w, CultureInfo.InvariantCulture))
+                .ToArray()
+            : Array.Empty<float>();
+        var set = values.Length == 6;
+        weather.FogSkyboxOverride = set ? values[0] : null;
+        weather.FogMultiplierOverride = set ? values[1] : null;
+        weather.FogDensityOverride = set ? values[2] : null;
+        weather.FogColorOverride = set ? new Vector3(values[3], values[4], values[5]) : null;
     }
 
     // The gameplay screen sends the wrapper's settings to the renderer every frame

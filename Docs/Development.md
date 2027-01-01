@@ -71,6 +71,9 @@ the whitelist, loading the mod in the game does.
 - `tests/atmosphere_views.py` looks at the asteroid ring of the Octahedron design world from
   the EarthLike planet's surface in daylight, offline with the client plugin, and checks that
   the impostors don't darken the sky they cover (SE-2139). See its docstring.
+- `tests/weather_fog.py` looks at the same ring from the same spot with the weather's fog off,
+  half on and full, set through the client test probe's `fog.txt`, and checks that the
+  impostors fade out with the sky (SE-3089). See its docstring.
 - `tests/atmosphere_dawn.py` looks at the same ring from the same spot over a sunrise: the
   client test probe's `sun.txt` steps the Sun from night to day, and each step is shot with
   the impostors hidden and drawn, or with the real asteroids at a long view distance. Its
