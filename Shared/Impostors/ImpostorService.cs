@@ -80,6 +80,9 @@ public sealed class ImpostorService : IDisposable
 
     // Players told to restart the game for a mod or pack that differs from ours (SE-1826)
     private readonly HashSet<ulong> warned = new();
+
+    // Players who sent a message we could not read, each logged once
+    private readonly HashSet<ulong> unreadable = new();
     private int tick;
 
     // Game thread time of the registry's updates since the last minute's log line, all of it
@@ -684,14 +687,29 @@ public sealed class ImpostorService : IDisposable
             Receive(message, sender, false);
     }
 
+    // Drops what it can't read or handle, so one player's message can't disturb the others
     private void Receive(byte[] message, ulong sender, bool local)
     {
-        if (message.Length < 2)
-            return;
+        try
+        {
+            if (ClientMessage.IsComplete(message))
+                Handle(message, sender, local);
+            else if (unreadable.Add(sender))
+                log.Warning($"Player {sender} sent a message this version can't read, dropped");
+        }
+        catch (Exception e)
+        {
+            if (unreadable.Add(sender))
+                log.Error(e, $"Dropped a message of player {sender}");
+        }
+    }
 
+    // Takes only messages that passed ClientMessage.IsComplete
+    private void Handle(byte[] message, ulong sender, bool local)
+    {
         if (message[0] == Protocol.View)
         {
-            OnView(new ByteReader(message, 1), message.Length, sender);
+            OnView(new ByteReader(message, 1), sender);
             return;
         }
 
@@ -703,20 +721,20 @@ public sealed class ImpostorService : IDisposable
 
         if (message[0] == Protocol.Inventory)
         {
-            OnInventory(new ByteReader(message, 1), message.Length, sender);
+            OnInventory(new ByteReader(message, 1), sender);
             return;
         }
 
         if (message[0] == Protocol.Resend)
         {
-            if (message.Length >= 15 && viewers.TryGetValue(sender, out var resendViewer))
+            if (viewers.TryGetValue(sender, out var resendViewer))
                 OnResend(new ByteReader(message, 1), resendViewer);
             return;
         }
 
         if (message[0] == Protocol.GridPack)
         {
-            if (message.Length >= 9 && viewers.TryGetValue(sender, out var packViewer))
+            if (viewers.TryGetValue(sender, out var packViewer))
             {
                 var id = new ByteReader(message, 1).Long();
                 packViewer.GridPack = grids != null && grids.Id == id ? grids : null;
@@ -927,14 +945,12 @@ public sealed class ImpostorService : IDisposable
     private const int MaxOnDisk = 1 << 18;
 
     // The client's disk cache, in one or more messages after each Welcome of a new instance
-    private void OnInventory(ByteReader r, int length, ulong sender)
+    private void OnInventory(ByteReader r, ulong sender)
     {
-        if (length < 4 || !viewers.TryGetValue(sender, out var viewer))
+        if (!viewers.TryGetValue(sender, out var viewer))
             return;
         var more = r.Byte() == 1;
         var count = r.UShort();
-        if (length < 4 + count * 13)
-            return;
         if (!more)
             viewer.InventoryDue = 0;
         viewer.OnDisk ??= new Dictionary<(long, int), byte>();
@@ -951,9 +967,9 @@ public sealed class ImpostorService : IDisposable
             );
     }
 
-    private void OnView(ByteReader r, int length, ulong sender)
+    private void OnView(ByteReader r, ulong sender)
     {
-        if (length < 46 || !viewers.TryGetValue(sender, out var viewer))
+        if (!viewers.TryGetValue(sender, out var viewer))
             return;
 
         var fov = r.Float();
