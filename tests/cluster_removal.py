@@ -95,14 +95,14 @@ def template(root: Path) -> Path:
     return target
 
 
-def seed(bench: Bench, world: Path) -> None:
+def seed(bench: Bench, world: Path, ids=MADE_UP) -> None:
     """The WA's saved index with only the made-up records, as ClusterBridge.SaveIndex writes it"""
     path = bench.run_root / "wa-1-data" / cs.CACHE_FOLDER / "index.bin"
     path.parent.mkdir(parents=True, exist_ok=True)
     save = str(bench.run_root / "wa-1-data" / "Saves" / world.name).encode()
     data = struct.pack("<iH", 0x31584449, len(save)) + save
-    data += struct.pack("<i", len(MADE_UP))
-    for k, made_up in enumerate(MADE_UP):
+    data += struct.pack("<i", len(ids))
+    for k, made_up in enumerate(ids):
         x, z = 1000.0 * k, -Z
         shape = (made_up, 1, 1000 + k, x, 0, z, 0, 0, 0, 1, 0, 0, 0, x, 0, z, 4, 4, 4)
         data += struct.pack("<qBi3d4f3f3d3fq", *shape, 987654321)

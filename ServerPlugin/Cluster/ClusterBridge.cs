@@ -141,6 +141,9 @@ public sealed class ClusterBridge : IShapeCache
     private long indexInstance;
     private long indexRevision;
 
+    // Node: the publications that came in while a snapshot loads, null when none does
+    private List<byte[]> late;
+
     // WA: the merged index with each record's partition, the changes since the last
     // publication and the shape cache, in memory and on disk (store, null when disabled)
     private readonly long instance = DateTime.UtcNow.Ticks ^ Environment.TickCount;
@@ -149,6 +152,12 @@ public sealed class ClusterBridge : IShapeCache
         new();
     private readonly HashSet<long> changed = new();
     private readonly HashSet<long> removed = new();
+
+    // WA: what each node that loads the index is being sent, as it was at its first page
+    private readonly Dictionary<
+        string,
+        (long revision, List<(ClusterRecord record, string node, ulong partition)> records)
+    > snapshots = new();
     private readonly Dictionary<long, (int version, long input, byte[][] shapes)> shapes = new();
     private readonly Dictionary<
         long,
@@ -278,7 +287,7 @@ public sealed class ClusterBridge : IShapeCache
                 }
             }
             else if (indexInstance == 0)
-                busy = LoadSnapshot(); // A node that started after the last publication
+                StartSnapshot(); // A node that started after the last publication
             else
                 Report();
         }
@@ -689,20 +698,26 @@ public sealed class ClusterBridge : IShapeCache
 
     private Task<byte[]> OnIndex(PluginMessage message)
     {
-        var r = new ByteReader(message.Payload);
+        if (late != null)
+            late.Add(message.Payload);
+        else if (!TryApply(message.Payload) && busy is not { IsCompleted: false })
+            StartSnapshot();
+        return Task.FromResult<byte[]>(null);
+    }
+
+    // False when the index isn't at the revision the publication starts from
+    private bool TryApply(byte[] publication)
+    {
+        var r = new ByteReader(publication);
         var waInstance = r.Long();
         var baseRevision = r.Long();
         var newRevision = r.Long();
         if (waInstance != indexInstance || baseRevision != indexRevision)
-        {
-            if (busy == null || busy.IsCompleted)
-                busy = LoadSnapshot();
-            return Task.FromResult<byte[]>(null);
-        }
+            return false;
 
         ApplyIndex(r);
         indexRevision = newRevision;
-        return Task.FromResult<byte[]>(null);
+        return true;
     }
 
     // Upserts with their node, then removed ids. A removed record of a grid this node still has
@@ -727,7 +742,55 @@ public sealed class ClusterBridge : IShapeCache
         }
     }
 
+    private void StartSnapshot()
+    {
+        late = new List<byte[]>();
+        busy = LoadSnapshot();
+    }
+
+    // The WA publishes more often than a distant node can page through the whole index, so the
+    // pages are of one revision, and the publications since then follow once they are in
+    // (SE-3054). A node reports nothing before it has its first snapshot.
     private async Task LoadSnapshot()
+    {
+        List<(ClusterRecord record, string node)> records = null;
+        long waInstance = 0,
+            snapshotRevision = 0;
+        try
+        {
+            (records, waInstance, snapshotRevision) = await ReadSnapshot().ConfigureAwait(false);
+        }
+        finally
+        {
+            gameThread.Enqueue(() =>
+            {
+                var publications = late;
+                late = null;
+                if (records == null)
+                    return; // The next tick or publication starts over
+
+                Index.Clear();
+                foreach (var (record, node) in records)
+                    Index[record.Id] = (record, node);
+                // As in ApplyIndex: what the WA dropped of this node's goes again
+                foreach (var id in acked.Keys.Where(id => !Index.ContainsKey(id)).ToList())
+                {
+                    acked.Remove(id);
+                    pushed.RemoveWhere(p => p.Item1 == id);
+                }
+                indexInstance = waInstance;
+                indexRevision = snapshotRevision;
+                // Those from before the first page don't fit and are in the snapshot already
+                var applied = publications.Count(TryApply);
+                log.Info(
+                    $"cluster index loaded, {Index.Count} records, revision {indexRevision}, {applied} publications while it loaded"
+                );
+            });
+        }
+    }
+
+    // All pages of the WA's index, no records when a page failed
+    private async Task<(List<(ClusterRecord, string)>, long instance, long revision)> ReadSnapshot()
     {
         var records = new List<(ClusterRecord, string)>();
         long waInstance = 0,
@@ -740,7 +803,7 @@ public sealed class ClusterBridge : IShapeCache
                 .RequestAsync(WorldAuthority, TopicSnapshot, w.ToArray(), Guid.NewGuid(), Timeout)
                 .ConfigureAwait(false);
             if (result.Code != PluginResultCode.Success || result.Payload == null)
-                return;
+                return default;
 
             var r = new ByteReader(result.Payload);
             var pageInstance = r.Long();
@@ -752,7 +815,7 @@ public sealed class ClusterBridge : IShapeCache
             }
             else if (pageInstance != waInstance || pageRevision != snapshotRevision)
             {
-                return; // Changed while paging, the next publication triggers another load
+                return default; // The WA restarted
             }
 
             var total = r.Int();
@@ -764,24 +827,8 @@ public sealed class ClusterBridge : IShapeCache
                 records.Add((record, node.Length == 0 ? null : node));
             }
             if (offset + count >= total)
-                break;
+                return (records, waInstance, snapshotRevision);
         }
-
-        gameThread.Enqueue(() =>
-        {
-            Index.Clear();
-            foreach (var (record, node) in records)
-                Index[record.Id] = (record, node);
-            // As in ApplyIndex: what the WA dropped of this node's goes again
-            foreach (var id in acked.Keys.Where(id => !Index.ContainsKey(id)).ToList())
-            {
-                acked.Remove(id);
-                pushed.RemoveWhere(p => p.Item1 == id);
-            }
-            indexInstance = waInstance;
-            indexRevision = snapshotRevision;
-            log.Info($"cluster index loaded, {Index.Count} records, revision {indexRevision}");
-        });
     }
 
     // Background thread: the shapes of an entry of another node
@@ -1116,15 +1163,19 @@ public sealed class ClusterBridge : IShapeCache
     private Task<byte[]> OnSnapshot(PluginMessage message)
     {
         var offset = new ByteReader(message.Payload).Int();
-        var page = merged
-            .Values.OrderBy(e => e.record.Id)
-            .Skip(offset)
-            .Take(RecordsPerMessage)
-            .ToList();
+        if (offset == 0 || !snapshots.TryGetValue(message.Source, out var snapshot))
+            snapshots[message.Source] = snapshot = (
+                revision,
+                merged.Values.OrderBy(e => e.record.Id).ToList()
+            );
+        var page = snapshot.records.Skip(offset).Take(RecordsPerMessage).ToList();
+        if (offset + page.Count >= snapshot.records.Count)
+            snapshots.Remove(message.Source);
+
         var w = new ByteWriter(page.Count * (ClusterRecord.Size + 32) + 32);
         w.Long(instance);
-        w.Long(revision);
-        w.Int(merged.Count);
+        w.Long(snapshot.revision);
+        w.Int(snapshot.records.Count);
         w.UShort((ushort)page.Count);
         foreach (var (record, node, _) in page)
         {
