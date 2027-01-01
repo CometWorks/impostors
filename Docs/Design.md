@@ -829,7 +829,10 @@ per player (32 KB/s, the reliable shape credit), and only its announcement takes
   come, or nothing came for half a second, the client asks for the missing chunks of a shape
   with a Resend message. Those go out ahead of the rest. After three requests in a row that
   brought nothing, or 16 in all, it asks for the whole shape once, in a reliable ShapeData
-  message, and then gives up until a state names the shape again.
+  message, and then gives up until a state names the shape again. Whole shapes sent again count
+  against an allowance per player (`RepeatAllowance`): `ShapeBytesPerSecond`, with a reserve of
+  64 seconds of it. A link that loses every chunk stays within it, rejoins included. Past it the
+  server skips the request, and the minute's log line counts it as refused.
 - A newer version of the same level replaces one still on its way, and the server drops a
   request for a version that is no longer the impostor's. A shape the stores dropped stops
   being sent and asked for.

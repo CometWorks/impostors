@@ -19,7 +19,8 @@ the whitelist, loading the mod in the game does.
   See its docstring.
 - `tests/chunks` runs the chunked shape transfer (SE-2527) over a simulated link with loss,
   duplicates, reordering and damaged chunks, no game needed: `dotnet run` in that folder prints
-  PASS or FAIL per scenario. Run it after a change to `Common/Chunks.cs`.
+  PASS or FAIL per scenario. It also checks that play, rejoins and a node change stay within
+  `RepeatAllowance`. Run it after a change to `Common/Chunks.cs` or that class.
 - `tests/messages` checks which client messages the server reads (`ClientMessage`): whole ones,
   ones cut off at every length, and random bytes, no game needed: `dotnet run` in that folder
   prints PASS or FAIL per case. Run it after a change to a client message.

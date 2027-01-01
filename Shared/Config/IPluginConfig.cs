@@ -55,7 +55,8 @@ public interface IPluginConfig : INotifyPropertyChanged
     // and other effects.
     int MaxQuadsPerFrame { get; set; }
 
-    // Shape data sent to one player per second on average, bytes
+    // Shape data sent to one player per second on average, bytes. Also what the player may get
+    // again per second when chunks are lost, see RepeatAllowance.
     int ShapeBytesPerSecond { get; set; }
 
     // Pace of the shape chunks to one player, bytes per second (SE-2527): larger shapes go

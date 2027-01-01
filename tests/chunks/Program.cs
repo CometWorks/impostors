@@ -73,6 +73,10 @@ internal static class Program
         );
         Obsolete();
         Evicted();
+        NoChunks("play on a link that loses every chunk");
+        NoChunks("the same, rejoining every 20 s for two minutes", restart: 20);
+        NoChunks("the same, moving between two nodes every 20 s", restart: 20, nodes: 2);
+        Repeated();
         Environment.Exit(failures == 0 ? 0 : 1);
     }
 
@@ -122,6 +126,7 @@ internal static class Program
         var ok =
             bad == null
             && sim.Done
+            && sim.Refused == 0
             && sim.Receiver.Requests <= maxRequests
             && (exact ? sim.Receiver.Wholes == wholes : sim.Receiver.Wholes <= wholes);
         if (!ok)
@@ -187,6 +192,77 @@ internal static class Program
         );
     }
 
+    // Ten minutes of shapes at the full shape rate, none of whose chunks arrive, so each is asked
+    // for whole. A restart is a client that has nothing and gets everything from the start
+    // again, right away: from the same server, which still knows the player's allowance, or
+    // from the next node with one of its own. Nothing may be refused.
+    private static void NoChunks(string name, int restart = 0, int nodes = 1)
+    {
+        var net = new Net { Loss = 1 };
+        var shapes = Shapes(260, 9);
+        var allowances = Enumerable.Range(0, nodes).Select(_ => new RepeatAllowance()).ToArray();
+        var ticks = 0;
+        var (wholes, refused, bytes, given) = (0, 0, 0L, 0);
+        for (var start = 0; ticks < 600 * 60; start++)
+        {
+            var until = restart > 0 && ticks < 120 * 60 ? ticks + restart * 60 : 600 * 60;
+            var sim = new Sim(net, allowances[start % nodes]) { Ticks = ticks };
+            // As the server picks: new shapes while there is credit, which one may overdraw
+            var credit = 0;
+            var next = 0;
+            for (; ticks < until; ticks++)
+            {
+                if (ticks % 60 == 0)
+                    credit = Math.Min(credit + Rate, Rate);
+                while (credit > 0 && next < shapes.Count)
+                {
+                    credit -= shapes[next].Data.Length;
+                    sim.Announce(shapes[next++]);
+                }
+                sim.Step();
+            }
+            wholes += sim.Receiver.Wholes;
+            refused += sim.Refused;
+            bytes += sim.RepeatedBytes;
+            given += sim.Completed.Count;
+        }
+        Report(
+            name,
+            refused == 0 && given > 0,
+            $"{given} shapes came whole on {wholes} requests, {bytes / 1024} KB, {refused} refused"
+        );
+    }
+
+    // The same shape asked for on every tick for a minute, then once after a break
+    private static void Repeated()
+    {
+        const int size = 150_000;
+        var allowance = new RepeatAllowance();
+        var bytes = 0L;
+        for (var tick = 1000; tick < 1000 + 3600; tick++)
+        {
+            if (allowance.Take(size, tick, Rate))
+                bytes += size;
+        }
+        var most = (long)Rate * (RepeatAllowance.ReserveSeconds + 60) + size;
+        Report(
+            "a shape asked for over and over",
+            bytes <= most && bytes > most - 2 * size,
+            $"{bytes / 1024} KB in a minute, {most / 1024} at most"
+        );
+        Report("the same after 10 s", allowance.Take(size, 1000 + 3600 + 600, Rate), "sent");
+    }
+
+    private static void Report(string name, bool ok, string detail)
+    {
+        if (!ok)
+            failures++;
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {name}: {detail}");
+    }
+
+    // ShapeBytesPerSecond and ChunkBytesPerSecond
+    private const int Rate = 32 * 1024;
+
     private sealed class Sim
     {
         private readonly Net net;
@@ -199,9 +275,16 @@ internal static class Program
         public readonly List<Shape> Completed = new();
         private readonly List<(int at, byte[] message)> unreliable = new();
         private readonly List<(int at, Action action)> reliable = new();
+        private readonly RepeatAllowance allowance;
         public int Ticks;
+        public int Refused;
+        public long RepeatedBytes;
 
-        public Sim(Net net) => this.net = net;
+        public Sim(Net net, RepeatAllowance allowance = null)
+        {
+            this.net = net;
+            this.allowance = allowance ?? new RepeatAllowance();
+        }
 
         public bool Done => Current.Values.All(s => Completed.Contains(s));
 
@@ -234,7 +317,7 @@ internal static class Program
 
         public void Step()
         {
-            Sender.Pump(32 * 1024 / 60, writer, Send, Stored);
+            Sender.Pump(Rate / 60, writer, Send, Stored);
             foreach (var (at, message) in unreliable.Where(u => u.at <= Ticks).ToList())
             {
                 unreliable.Remove((at, message));
@@ -299,6 +382,12 @@ internal static class Program
                     Sender.Resend(id, version, shape.Data, new ByteReader(mask));
                     return;
                 }
+                if (!allowance.Take(shape.Data.Length, Ticks, Rate))
+                {
+                    Refused++;
+                    return;
+                }
+                RepeatedBytes += shape.Data.Length;
                 // Reliable ShapeData with the whole shape
                 Later(() =>
                 {

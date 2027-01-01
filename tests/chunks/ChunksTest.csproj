@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../../ImpostorsMod/Mod/Data/Scripts/Impostors/Common/Chunks.cs" />
     <Compile Include="../../ImpostorsMod/Mod/Data/Scripts/Impostors/Common/Protocol.cs" />
+    <Compile Include="../../Shared/Impostors/RepeatAllowance.cs" />
     <Reference Include="VRage.Math">
       <HintPath>$(Bin64Dir)VRage.Math.dll</HintPath>
     </Reference>
