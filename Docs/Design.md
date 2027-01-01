@@ -803,6 +803,9 @@ instance id makes the client drop everything it has, shape store included. A hel
 client without a Welcome yet makes the server start over with that player, so a quick rejoin
 can't leave the server's copy of the store out of step.
 
+The server checks that a client's message is complete before it reads it (`ClientMessage`), and
+drops the others with one log line per player.
+
 ### Chunked shapes (SE-2527)
 
 A reliable message holds up the reliable game traffic sent after it, block placement included,
