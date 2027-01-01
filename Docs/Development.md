@@ -195,6 +195,9 @@ the whitelist, loading the mod in the game does.
   of grids that never existed, which the reconcile has to drop. The plugin's cluster timers
   (`IMPOSTORS_CLUSTER_*_SECONDS`) are set to seconds. A run takes about 10 minutes;
   `IMP_CLIENT=0` leaves the client out, `IMP_STEPS` picks steps.
+- `tests/cluster_snapshot.py` checks that a node gets the WA's index while it keeps changing, and
+  then reports its own grids (SE-3054). The saved index starts with 20,000 records, a grid moves
+  on the other node all the time, and the node is started again.
 - `tests/shutdown.py` checks the server's shutdown (SE-676): the server starts the service and
   gets a SIGTERM, which disposes the plugins off the game thread. The log must have no
   "Dispose failed", and the test probe must find the service's state cleared.

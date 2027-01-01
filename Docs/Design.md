@@ -1309,7 +1309,12 @@ Magnetar Plugin SDK (`PluginSdk.Clustering`); the client side is unchanged.
   goes while the registry doesn't know the grids of every offline unit yet (`unknown` above 0,
   the nodes read them from the saves one unit at a time).
 - A node that missed a revision, or started after the last one, loads the whole index in pages
-  (`snapshot`).
+  of 500 records (`snapshot`). The WA sends each node the pages of the index as it was at the
+  node's first page. The node keeps the revisions that arrive in the meantime and applies them
+  after the last page. Up to 1.1.9 it started over when the WA published between two pages. On
+  the live cluster, with 6,800 records, a node in a distant region ran for up to 3 hours without
+  the index (SE-3054). It reports nothing until it has it, so the grids it ran had no impostor on
+  other nodes, and the ones that parked meanwhile had none until they were loaded again.
 - On each node, `RemoteSource` turns the other nodes' records into entries. They skip the
   replication cube test, another node's grid is never replicated to this node's players. Their
   shapes come from the WA's cache by id and version (`shape-get-chunk`).
