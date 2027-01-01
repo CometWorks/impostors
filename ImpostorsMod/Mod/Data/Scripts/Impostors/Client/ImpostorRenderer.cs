@@ -181,6 +181,17 @@ namespace Impostors
         private int hdrTick = -BudgetTicks - 1;
         private bool Hdr => tick - hdrTick <= BudgetTicks;
 
+        // The client plugin sends a Vector2 here every tick: how much of the sky (X) and of
+        // something a kilometer or more away (Y) the weather's fog covers, 0 to 1. Mods can't
+        // read it. The game fogs the scene before the impostors are drawn, so they fade out by
+        // it and the fogged scene behind them shows through (SE-3089).
+        public const long FogMessage = 4721300007;
+        private int fogTick = -BudgetTicks - 1;
+        private Vector2 fog;
+
+        // Less than this left of an impostor can't be seen, it isn't drawn
+        private const float MinClear = 0.004f;
+
         // Other mods get the voxel materials of the asteroids drawn as impostors from the world's
         // asteroid pack (see AsteroidMaterials): this delegate goes out on this channel once the
         // renderer starts, and again to anyone sending a string on it.
@@ -457,6 +468,7 @@ namespace Impostors
                 OpenGridPack();
             MyAPIGateway.Utilities.RegisterMessageHandler(BudgetMessage, OnBudget);
             MyAPIGateway.Utilities.RegisterMessageHandler(HdrMessage, OnHdr);
+            MyAPIGateway.Utilities.RegisterMessageHandler(FogMessage, OnFog);
             MyAPIGateway.Utilities.RegisterMessageHandler(VoxelLoadedMessage, OnVoxelLoaded);
             active = true;
             if (pack != null)
@@ -682,6 +694,7 @@ namespace Impostors
                 );
             MyAPIGateway.Utilities.UnregisterMessageHandler(BudgetMessage, OnBudget);
             MyAPIGateway.Utilities.UnregisterMessageHandler(HdrMessage, OnHdr);
+            MyAPIGateway.Utilities.UnregisterMessageHandler(FogMessage, OnFog);
             MyAPIGateway.Utilities.UnregisterMessageHandler(VoxelLoadedMessage, OnVoxelLoaded);
             if (materialsApi != null)
             {
@@ -1469,6 +1482,40 @@ namespace Impostors
                 hdrTick = tick;
         }
 
+        private void OnFog(object message)
+        {
+            if (!(message is Vector2))
+                return;
+            fog = (Vector2)message;
+            fogTick = tick;
+        }
+
+        // The share of an impostor the fog leaves. One over the same planet as the camera is
+        // fogged like the real grid and the ground around it, one farther away like the sky.
+        private float Clear(Vector3D eye, Vector3D point)
+        {
+            if (tick - fogTick > BudgetTicks)
+                return 1f;
+            var covered = fog.X;
+            foreach (var planet in planets)
+            {
+                var top = planet.Top * planet.Top;
+                if (
+                    Vector3D.DistanceSquared(eye, planet.Center) < top
+                    && Vector3D.DistanceSquared(point, planet.Center) < top
+                )
+                    covered = fog.Y;
+            }
+            return 1f - MathHelper.Clamp(covered, 0f, 1f);
+        }
+
+        // A premultiplied color at this opacity. The game makes the color linear before it
+        // blends, so the share goes onto the linear one.
+        private static Vector4 Faded(Vector4 color, float clear)
+        {
+            return clear >= 1f ? color : (color.ToLinearRGB() * clear).ToSRGB();
+        }
+
         private void OnMessage(ushort channel, byte[] message, ulong sender, bool fromServer)
         {
             if (!fromServer || message.Length == 0)
@@ -2251,6 +2298,9 @@ namespace Impostors
                 : MatrixD.CreateFromQuaternion(impostor.State.Orientation);
             var color = zone.Color.ToVector3();
             var quad = new MyQuadD();
+            var clear = Clear(eye, position);
+            if (clear < MinClear)
+                return;
 
             foreach (var q in quads)
             {
@@ -2281,7 +2331,7 @@ namespace Impostors
                     position + Vector3D.TransformNormal(q.P2 * zone.HalfExtents, rotation);
                 quad.Point3 =
                     position + Vector3D.TransformNormal(q.P3 * zone.HalfExtents, rotation);
-                var zoneColor = new Vector4(tint * alpha, alpha);
+                var zoneColor = Faded(new Vector4(tint * alpha, alpha), clear);
                 try
                 {
                     pooledQuadDrawn |= MyTransparentGeometry.AddQuad(
@@ -2591,6 +2641,9 @@ namespace Impostors
             Vector3D position;
             Matrix rotation;
             var view = LocalView(impostor, eye, out position, out rotation);
+            var clear = Clear(eye, position);
+            if (clear < MinClear)
+                return;
             var sunLocal = Vector3.TransformNormal(sun, Matrix.Transpose(rotation));
             var brightness = Brightness(state, Vector3D.Distance(eye, position));
             var start = debug ? timer.ElapsedTicks : 0;
@@ -2658,7 +2711,7 @@ namespace Impostors
                 var lit = shape.Colors[i] * light * brightness;
                 if (tinted)
                     lit = Vector3.Lerp(lit, tint, ZoneTint);
-                var color = new Vector4(lit, 1f);
+                var color = Faded(new Vector4(lit, 1f), clear);
                 var half = shape.HalfSizes[i];
                 if (impostor.Detail)
                 {
@@ -2732,7 +2785,7 @@ namespace Impostors
             var plane = center - axisU * center.GetDim(u) - axisV * center.GetDim(v);
             // The texture is linear (a UNORM DDS): the mean comes off the linear color
             var linear = color.ToLinearRGB() / DetailMean;
-            linear.W = 1;
+            linear.W = color.W;
             var camera = MyAPIGateway.Session.Camera.Position;
             var pool = detailPool[detailFrame];
             var pieces = 0;

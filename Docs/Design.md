@@ -1044,6 +1044,16 @@ EarthLike's surface in daylight, with the impostors hidden and drawn, and counts
 of the sky the impostors make darker. A file named `Impostors.ontop` in the client's `Storage` folder makes the
 plugin leave the impostors in step 5, for comparison.
 
+Weather fog (SE-3089) is applied even earlier, in the game's light pass: to geometry by
+distance (`Fog.hlsli`, no denser past 1 km) and to the sky by a fixed share (`LightDir.hlsl`).
+The impostor quads come later and got none, so they were sharp dark specks on a gray sky. The
+client plugin sends both shares to the mod every tick, since mods can't read them, and the mod
+fades each impostor out by one of them: the fogged scene behind it shows through. An impostor
+over the same planet as the camera takes the share of distant geometry, any other the share of
+the sky. One with less than 0.4% left isn't drawn. With the mod only, fog doesn't cover
+impostors. `tests/weather_fog.py` counts the impostors' pixels in clear air, half fog and full
+fog.
+
 ## Grids (SE-382)
 
 `GridSource`: one impostor per physical grid group, so docked ships and subgrids show as one.
